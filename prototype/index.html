@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>SegeraAI · AI NXT 2026 prototype</title>
+<link rel="icon" href="data:,">
 <style>
   body{margin:0;overflow:hidden;background:#0f172a;font-family:system-ui,Segoe UI,sans-serif;color:#e2e8f0}
   .panel{background:#1e293be6;border-radius:12px;padding:11px 13px;font-size:12.5px;box-shadow:0 6px 24px #0009}
@@ -589,7 +590,7 @@ function drawYolo(j) {
 }
 let yoloBusy = false;
 async function yoloTick() {
-  if (NODET) return;
+  if (NODET || PROBE) return;
   if (yoloBusy) return; yoloBusy = true;
   try {
     renderCCTV(capRenderer, CAP_W, CAP_H);

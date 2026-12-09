@@ -45,6 +45,9 @@
   .stat { display: flex; gap: 26px; align-items: center; }
   .tag { font-size: 17px; padding: 3px 9px; border-radius: 6px; font-weight: 700; }
   .tag.traffic { background: #14532d; color: #bbf7d0; }
+  .ev { padding: 11px 0; border-top: 1px solid #243044; font-size: 19px; line-height: 1.35; }
+  .ev:first-child { border-top: 0; }
+  .ev b { display: block; font-size: 21px; margin-bottom: 2px; }
   .tag.stub { background: #3f2d0b; color: #fde68a; }
   ul.clean { margin: 0; padding-left: 24px; font-size: 24px; line-height: 1.55; color: #cbd5e1; }
   .kv { display: grid; grid-template-columns: 150px 1fr; gap: 6px 14px; font-size: 20.5px; line-height: 1.35; }
@@ -85,7 +88,7 @@
       <span class="chip">Network: <b>modelled placeholders</b></span>
       <span class="chip">Matched runs: <b>1,799.8 sim-s · seed 7</b></span>
     </div>
-    <div class="foot"><span>KL Sentral · Gate A pick-up kerb</span><span>1 / 8</span></div>
+    <div class="foot"><span>KL Sentral · Gate A pick-up kerb</span><span>1 / 9</span></div>
   </section>
 
   <!-- 2 PROBLEM -->
@@ -107,7 +110,7 @@
     <div class="callout" style="margin-top:30px; font-size:24px">
       The failure is not detection alone — it is detection without provenance, and response without a timeline.
     </div>
-    <div class="foot"><span>Brief framing: monitor access → detect incident → coordinate response</span><span>2 / 8</span></div>
+    <div class="foot"><span>Brief framing: monitor access → detect incident → coordinate response</span><span>2 / 9</span></div>
   </section>
 
   <!-- 3 AI -->
@@ -152,7 +155,7 @@
       Detector gap: 2-class model (car, bus) — all pedestrian misses are <b>visible_no_detection</b>;
       <b>visibility = limited</b> whenever anyone is exposed (53/53 samples); ground-contact zoning changed <b>0</b> assignments.
     </div>
-    <div class="foot"><span>Detector and verifier: real inference on rendered frames. Traffic: simulated.</span><span>3 / 8</span></div>
+    <div class="foot"><span>Detector and verifier: real inference on rendered frames. Traffic: simulated.</span><span>3 / 9</span></div>
   </section>
 
   <!-- 4 FALSE ALARMS -->
@@ -173,7 +176,7 @@
         <div class="mut" style="margin-top:6px; font-size:20px">Verifier held-out test: n=310 · tp 25 · fp 1 · tn 271 · fn 13 · θ 0.80</div>
       </div>
     </div>
-    <div class="foot"><span>Drop-off and obstruction rows measured on 2026-12-09; stale report and zebra guard are scripted demo behaviours</span><span>4 / 8</span></div>
+    <div class="foot"><span>Drop-off and obstruction rows measured on 2026-12-09; stale report and zebra guard are scripted demo behaviours</span><span>4 / 9</span></div>
   </section>
 
   <!-- 5 EVIDENCE + COORDINATION -->
@@ -212,7 +215,7 @@
         </div>
       </div>
     </div>
-    <div class="foot"><span>Network rates are assumed placeholders, not measurements. Barrier and ops-desk actions are audit-only.</span><span>5 / 8</span></div>
+    <div class="foot"><span>Network rates are assumed placeholders, not measurements. Barrier and ops-desk actions are audit-only.</span><span>5 / 9</span></div>
   </section>
 
   <!-- 6 IMPACT -->
@@ -234,7 +237,7 @@
       <b>Mode C (predictive) is currently identical to B by design.</b> We do not claim a predictive benefit.
       Five seeds (1–5), mean with min–max range: B lowers obstruction but raises bus delay and pedestrian exposure — a trade-off, not a clean win.
     </div>
-    <div class="foot"><span>Files: prototype/metrics_A_7.json · metrics_B_7.json · metrics_C_7.json</span><span>6 / 8</span></div>
+    <div class="foot"><span>Files: prototype/metrics_A_7.json · metrics_B_7.json · metrics_C_7.json</span><span>6 / 9</span></div>
   </section>
 
   <!-- 7 INTERVENTION -->
@@ -275,7 +278,7 @@
     <div style="margin-top:10px">
       <span class="chip">WATCH (yellow)</span><span class="chip">INCIDENT (red)</span><span class="chip">CRITICAL (red — bus in lane, doors open)</span>
     </div>
-    <div class="foot"><span>Bus delay is a trade-off, not a win — it got worse by 1.0 s. Traffic simulated; network modelled.</span><span>7 / 8</span></div>
+    <div class="foot"><span>Bus delay is a trade-off, not a win — it got worse by 1.0 s. Traffic simulated; network modelled.</span><span>7 / 9</span></div>
   </section>
 
   <!-- 7 LIMITS -->
@@ -307,12 +310,35 @@
       Every number in this deck traces to a prototype run or a repo artifact.
       Method and raw metrics: <b>docs/BASELINE.md</b> · prototype/metrics_*_7.json.
     </div>
-    <div class="foot"><span>SegeraAI · AI NXT 2026 · Challenge 02</span><span>8 / 8</span></div>
+    <div class="foot"><span>SegeraAI · AI NXT 2026 · Challenge 02</span><span>8 / 9</span></div>
+  </section>
+
+  <!-- 9 EVIDENCE PACK -->
+  <section class="slide">
+    <div class="kicker">Evidence pack</div>
+    <h2>Evidence pack · what a hub gets</h2>
+    <div class="grid2" style="margin-top:4px">
+      <div class="card">
+        <div class="ev"><b>Bus-due ETA countdown drives the rule</b> <span class="mut">`?eta=1` · simulated clock</span></div>
+        <div class="ev"><b>Incident one-pager export</b> <span class="mut">timeline + evidence frame · real sample `docs/report-sample.pdf`</span></div>
+        <div class="ev"><b>Eight-hour shift replay</b> <span class="mut">caught / missed / false-alarm counters · `?shift=1` · simulated</span></div>
+        <div class="ev"><b>Recorded A/B comparison</b> <span class="mut">live split measured 2.2 fps; recorded panel shipped, labelled recorded, not live</span></div>
+      </div>
+      <div class="card">
+        <div class="ev"><b>Second camera resolves occlusion</b> <span class="mut">`?cam2=1` · detection real, camera geometry simulated</span></div>
+        <div class="ev"><b>Real-photograph probe</b> <span class="mut">`?probe=1` · domain gap; 1 bus at 0.42 confidence</span></div>
+        <div class="ev"><b>QR to the staged demo</b> <span class="mut">generated offline · `docs/qr-panel.png`</span></div>
+      </div>
+    </div>
+    <div class="callout" style="margin-top:20px">
+      Each item is labelled real, simulated or modelled where it is shown. Nothing in this pack is a claim of a pedestrian detector.
+    </div>
+    <div class="foot"><span>Artifacts served from prototype/: report-sample.pdf · qr-panel.png · split-recorded.png</span><span>9 / 9</span></div>
   </section>
 
 </div>
 
-<div id="hud">← → to navigate · 1 / 8</div>
+<div id="hud">← → to navigate · 1 / 9</div>
 
 <script>
 (function () {
