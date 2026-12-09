@@ -124,15 +124,20 @@ anyone who sees the repo can reach the demo, and the token stays in Git history.
 to change, rotate `TOKEN=`, reissue the URL, and the rest of the gate already works (cookie, 24 h
 expiry, `401` without it).
 
-### C2 — No incident persistence, so no audit trail
+### C2 — No incident persistence, so no audit trail  → **fixed in `a2b358a`**
 Incidents, decisions and timelines live in page memory; `localStorage` holds only UI state. A refresh
 erases the record and resets ids to `#1`. Assessment 1 requires unique ids that survive restart.
+**Now:** append-only `data/incidents.jsonl` behind the token (`POST/GET /incidents`, `GET /incidents/<id>`),
+server-assigned ids that continue after reload and restart, `persisted` / `session only` badge on the card,
+persisted history list in the panel. Verified: incident `#1` → reload → history `3/2/1` → next id `4`.
+Still missing for a real pilot: authenticated actor identity (the record says `operator (demo, unauthenticated)`),
+retention policy, and evidence file storage (only references are stored).
 *Fix:* append-only incident store with a server-side id, evidence reference and decision actor.
 
-### C3 — Dev server writes dataset files to disk with no auth
-`prototype/serve.py:38` — `PUT /save` writes attacker-supplied JSON into the prototype directory.
-It is bound to loopback only, but any process on the host (or an accidental port-forward) can write.
-*Fix:* keep it strictly loopback, gate on an env flag like the public server, cap body size.
+### C3 — Dev server wrote dataset files to disk with no auth  → **fixed in `a2b358a`**
+`prototype/serve.py:38` — `PUT /save` wrote attacker-supplied JSON into the prototype directory.
+**Now:** `403` unless `ALLOW_SAVE=1`, body capped at 2 MB, filename restricted to `^frames_[0-9]+\.json$`
+(`400` otherwise), each refusal logged. Verified `PUT /save` → `403` without the flag.
 
 ### H1 — No authentication or authorization on the API surface
 Public: one shared token in a cookie, no roles, no per-route checks beyond the cookie. Dev: none.
@@ -234,8 +239,8 @@ at ~1.4–9.5 fps depending on viewport, which slows the sim clock (not a bug, a
 | # | Issue | Sev | Where |
 |---|---|---|---|
 | 1 | Published demo token / public link | Accepted | owner decision, `README.md:20` |
-| 2 | No incident persistence or audit trail | Critical | `index.html` (memory only) |
-| 3 | Dev `PUT /save` writes to disk, unauthenticated | Critical | `prototype/serve.py:38` |
+| 2 | No incident persistence or audit trail | **Fixed** | `index.html` (memory only) |
+| 3 | Dev `PUT /save` writes to disk, unauthenticated | **Fixed** | `prototype/serve.py:38` |
 | 4 | No roles/authorization on the API | High | `serve_public.py`, `serve.py` |
 | 5 | Coordinate space invariant is implicit and untested | Medium | `index.html:462–465, 645` |
 | 6 | Verifier metrics are synthetic, no independent split | High | `weights.json` |
