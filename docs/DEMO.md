@@ -85,3 +85,13 @@ events and telemetry are fine on either link. Camera events are not a network me
 arrivals, bus behaviour, exposure and network rates are simulated/modelled. In `?stage=1`
 no simulator field is shown in the HUD or card; simulator truth lives only in the separate
 evaluation panel when enabled.
+
+**What the bus does at the kerb** — a bus that cannot dock stops in the live lane. Passengers
+alight (`alight_count`) and, from the station side, board (`board_count`); when the bus is in the
+lane both flows cross the carriageway and accrue exposure. An accepted hold before the doors open
+suppresses both, which is why the hold is the intervention worth arguing about.
+
+**Coordinator actions** — `Redirect pick-ups → Gate B` re-targets the cars actually holding the kerb
+and logs how many moved; if the safety check blocks it (people on the crossing, Gate B queue full)
+the log says why. `Dispatch warden`, `Request tow` and `Reopen lane` change the scene; the barrier
+and ops-desk buttons are audit-only stubs and are labelled as such when pressed.
