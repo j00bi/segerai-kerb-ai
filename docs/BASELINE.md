@@ -14,29 +14,31 @@ Mode C is a placeholder: it is byte-identical in behaviour to B.
   dispatch at t0 + 4 s; warden moves long waiters along.
 - Metrics are exported by the page to `prototype/metrics_{A,B,C}_7.json`.
 
-## Results (seed 7)
+## Results (seeds 1–5, mean with min–max range)
 
-| Metric | A · no intervention | B · reactive | Δ (A→B) |
+| Metric | A · no intervention | B · reactive | Δ mean |
 |---|---|---|---|
-| Kerb obstruction | 451.4 s | 125.2 s | −72.3 % |
-| Bus delay | 375.6 s | 264.0 s | −29.7 % |
-| Mean vehicle travel | 164.1 s | 146.3 s | −10.8 % |
-| Pedestrian exposure | 558.8 person-s | 387.4 person-s | −30.7 % |
-| Incidents | 0 | 1 (1 confirm, 1 dispatch, 3 warden moves) | — |
+| Kerb obstruction | 360.9 s (211.2–503.8) | 213.1 s (178.8–231.4) | −41.0 % |
+| Bus delay | 250.9 s (115.6–317.0) | 279.9 s (115.6–347.6) | +11.6 % (worse) |
+| Mean vehicle travel | 159.8 s (142.8–167.9) | 153.4 s (142.8–158.2) | −4.0 % |
+| Pedestrian exposure | 343.8 person-s (212.2–449.2) | 408.7 person-s (212.2–470.0) | +18.9 % (worse) |
+| Incidents | 0 in 5 seeds | 1 in 4 of 5 seeds (seed 3: 0) | — |
 
-C matches B exactly in all fields (`metrics_C_7.json`).
+B reduces obstruction but increases bus delay and pedestrian exposure on the mean;
+seed 3 produced no incident in B, so that pair is identical. Mode C matches B exactly
+(`metrics_C_7.json`).
 
-Percentages are computed from the table: (451.4−125.2)/451.4, (375.6−264.0)/375.6,
-(164.1−146.3)/164.1, (558.8−387.4)/558.8.
+Appendix — single-seed detail (seed 7): obstruction 451.4 / 125.2 s, bus delay
+375.6 / 264.0 s, travel 164.1 / 146.3 s, pax 558.8 / 387.4 person-s.
 
-**2026-12-09, later:** the earlier 504.2 s / 279.8 s figures were measured before the
-pedestrian-spawn change (passengers now start on the pavement and walk into the lane).
-They are superseded by the table above; re-run with the same command.
+**2026-12-09:** the earlier 504.2 s / 279.8 s figures were measured before the
+pedestrian-spawn change and are superseded.
 
 ## Other measured observations (browser runs, 2026-12-09)
 
-- Genuine obstruction: incident card read “5 car(s) waiting ≥ 114 s (longest 155 s)”;
-  time from raise to warden confirm: **2.9 s**.
+- Genuine obstruction: incident card read “4 car(s) waiting ≥ 120 s (longest 144 s)”;
+  time from raise to warden confirm: **2.5 s**.
+- Detector latency on the final build: 69–125 ms/frame (8 samples, warm).
 - Evidence clip: delivered to the warden **+2.4 s** after raise (15 MB at modelled 50 Mbps;
   the 10 Mbps profile would take 12 s).
 - Drop-off decoy: “up to 3 cars at the kerb, longest stop 20 s, under the 120 s limit.
@@ -92,4 +94,24 @@ Camera path: `?source=track&script=bus` exposes
 The current bench table at the top of this file already reflects the pedestrian-spawn change
 (A 451.4 s / B 125.2 s); `docs/deck.html` slide 6 and the new intervention slide were refreshed
 to match on 2026-12-09.
+
+## Stage preset (`?stage=1`), 2026-12-09
+
+- Preset: `source=track`, seed 7 (unless `seed=` given), threshold frozen at 120 s.
+- `document.body.innerText` contains no `sim_truth`; HUD pedestrians read
+  `unknown (no pedestrian class)`, visibility `limited — no pedestrian class` when a bus
+  is stopped in lane. Simulator data lives only in the separate panel headed
+  `simulator truth (evaluation only)`.
+- Early warning (scripted blocked arrival): WATCH at 17:30:38 (sim 38.1 s), before the
+  bus stopped at 17:31:18 (sim 78.0 s) — lead 53.1 sim-s to the stop, 40.7 sim-s to doors.
+  At warning time the bus was not yet in CAM 1 view; the warning is the tracked bay-mouth
+  blockage, not a tracked approaching bus.
+- Escalation, sim mode: passenger entered the lane during an open incident → logged
+  `CRITICAL: passenger in lane during incident`, closed as `cleared after escalation`
+  (never `unverified`).
+- Escalation, stage mode (`?stage=1&inj=fast&seed=7`): incident opened, escalated on
+  tracked bus stopped in lane with visibility limited, closed as `cleared after escalation`.
+- Log filter: default shows incident/AI/action lines only; `full log` expands the rest.
+- Legend: `Real AI = YOLO + tracker + verifier · Rules = zones/dwell · Simulated = traffic, network, bus-hold mechanic`.
+
 

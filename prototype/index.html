@@ -34,6 +34,9 @@
   #hint{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);font-size:11px;color:#64748b;background:#0f172acc;padding:4px 10px;border-radius:6px}
   #yolo{position:absolute;right:12px;bottom:12px;width:28vw;height:15.75vw;pointer-events:none;z-index:5;border-radius:8px;border:2px solid #334155;box-sizing:border-box}
   #yoloCap{position:absolute;right:14px;bottom:calc(15.75vw + 18px);font-size:11px;color:#22d3ee;background:#0f172acc;padding:2px 8px;border-radius:5px;z-index:6;pointer-events:none}
+  .minor{display:none} body.full-log .minor{display:block}
+  #legend{position:absolute;left:10px;bottom:6px;font-size:11.5px;color:#94a3b8;background:#0f172acc;padding:4px 9px;border-radius:6px;z-index:6}
+  #simPanel{border:1px dashed #f59e0b}
   body.fullcam #yolo{right:0;bottom:0;width:100vw;height:100vh;border-radius:0}
   body.fullcam #yoloCap{left:12px;right:auto;bottom:12px;top:auto;font-size:13px}
 </style>
@@ -78,6 +81,7 @@
     <button id="bExp" class="b-gray">Export run</button>
   </div>
   <div id="log"></div>
+  <button id="bLog" class="b-gray" style="margin-top:6px">full log</button>
 </div>
 
 <div id="side">
@@ -93,6 +97,11 @@
     </div>
     <h4 style="margin-top:8px">Incident history</h4>
     <div id="hist" class="muted">none</div>
+  </div>
+  <div class="panel" id="simPanel" style="display:none">
+    <h4>simulator truth (evaluation only)</h4>
+    <div id="simBody" class="muted">-</div>
+    <button id="bSimHide" class="b-gray" style="margin-top:6px">hide panel</button>
   </div>
   <div class="panel"><h4>Verifier (learned)</h4><div id="cm" class="muted">no weights — legacy rule active</div></div>
   <div class="panel">
@@ -114,6 +123,7 @@
 </div>
 
 <div id="hint">Drag to rotate · scroll to zoom · CAM 1 = the detector's view · traffic is simulated by the scenario engine</div>
+<div id="legend">Real AI = YOLO + tracker + verifier · Rules = zones/dwell · Simulated = traffic, network, bus-hold mechanic</div>
 <canvas id="yolo"></canvas>
 <div id="yoloCap">CAM 1 · waiting for yolo-host…</div>
 
@@ -132,8 +142,9 @@ const BASE = resolveBase();
 /* A = no alerts, no warden intervention; B = reactive (today); C = predictive placeholder (same as B, tagged) */
 const _q = new URLSearchParams(location.search);
 const MODE = (_q.get('mode') || 'B').toUpperCase();
-/* detection source: sim = simulator ground truth (default), track = CAM 1 detections only */
-const SOURCE = (_q.get('source') || 'sim').toLowerCase();
+/* stage preset: camera path, fixed seed, frozen threshold, no simulator truth on screen */
+const STAGE = _q.get('stage') === '1';
+const SOURCE = STAGE ? 'track' : (_q.get('source') || 'sim').toLowerCase();
 const TRACK_MODE = SOURCE === 'track';
 const MASK = _q.get('mask') === '1';     // poison sim-derived signals (proof harness)
 const INJ_FAST = _q.get('inj') === 'fast';   // demo pacing lever: pre-seed injected dwell
@@ -144,7 +155,8 @@ const SCRIPT_CAUSE = TEST === 'nogap' ? 'nogap' : ((_q.get('cause') || 'blocked'
 const HOLD_WHEN = (_q.get('hold') || '').toLowerCase();   // early | late (test hook; UI button stays gated)
 const COMPARE = _q.get('compare') === 'hold';
 let forceOcclude = _q.get('occlude') === '1';             // force a lost/occluded person for testing
-const SEED = _q.has('seed') ? (parseInt(_q.get('seed'), 10) >>> 0) : ((Date.now() >>> 0) % 1000000007);
+const SEED = STAGE ? (_q.has('seed') ? (parseInt(_q.get('seed'), 10) >>> 0) : 7)
+  : (_q.has('seed') ? (parseInt(_q.get('seed'), 10) >>> 0) : ((Date.now() >>> 0) % 1000000007));
 function mulberry32(a) {
   return function () {
     a |= 0; a = a + 0x6D2B79F5 | 0;
@@ -164,7 +176,13 @@ const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const $ = id => document.getElementById(id);
 let t = 0;
 const clock = () => { const s = 17 * 3600 + 30 * 60 + t * TS; const h = s / 3600 | 0, m = (s % 3600) / 60 | 0, ss = s % 60 | 0; return `${h}:${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}`; };
-function log(m) { $('log').innerHTML = `<div><b>${clock()}</b> · ${m}</div>` + $('log').innerHTML; }
+const KEY_LOG = /(Incident|URGENT|CRITICAL|Warden|Reroute|Hold|Injected|Bus stop cause|early warning|Bay access|too late|Advisory)/i;
+function log(m) {
+  const d = document.createElement('div');
+  d.className = KEY_LOG.test(m) ? 'logline key' : 'logline minor';
+  d.innerHTML = `<b>${clock()}</b> · ${m}`;
+  const box = $('log'); box.insertBefore(d, box.firstChild);
+}
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(devicePixelRatio); renderer.setSize(innerWidth, innerHeight);
@@ -322,6 +340,8 @@ const ZQ = {
   kerb: rectPx(ZONE0, ZONE1, 2.7, 4.6),
   mouth: rectPx(-6, BAY0 + 2, 2.7, 4.6),
   queue: rectPx(-25, ZONE1, 2.7, 4.6),
+  approach: rectPx(-8, 2, 0.5, 2.7),
+  busLane: rectPx(-8, 16, 0.5, 5.0),
 };
 function inQuad(p, q) {
   let inside = false;
@@ -335,6 +355,7 @@ function trackFeatures() {
   const now = t;
   const kerb = [], mouth = [];
   let queueN = 0, busInLane = 0, dwellMax = 0, nLong = 0, mouthBlocked = false;
+  let busApproaching = false, busInLaneStopped = false, mouthDwellMax = 0, busSeen = false;
   for (const tr of TRACKS.values()) {
     if (!tr.confirmed) continue;
     if (!tr._zoneChecked) {                    // centre vs ground-contact zone, once per track
@@ -350,20 +371,27 @@ function trackFeatures() {
       dwellMax = Math.max(dwellMax, dwell);
       if (dwell >= LONG_S) nLong++;
     }
-    if (inM) { mouth.push({ id: tr.id, dwell_s: +dwell.toFixed(1) }); if (dwell >= LONG_S) mouthBlocked = true; }
+    if (inM) { mouth.push({ id: tr.id, dwell_s: +dwell.toFixed(1) }); mouthDwellMax = Math.max(mouthDwellMax, dwell); if (dwell >= LONG_S) mouthBlocked = true; }
     if (tr.label === 'bus' && (inK || inM)) busInLane++;
+    if (tr.label === 'bus') {
+      busSeen = true;
+      if (inQuad(anchor, ZQ.approach)) busApproaching = true;
+      if (inQuad(anchor, ZQ.busLane) && dwell > 1) busInLaneStopped = true;
+    }
   }
   const st = {
     tracks: TRACKS.size,
     confirmed: [...TRACKS.values()].filter(tr => tr.confirmed).length,
     dwellMax: +dwellMax.toFixed(1), nLong, kerb, mouth,
     queue_m: +(queueN * 4.5).toFixed(1), busInLane, mouthBlocked,
+    mouthDwellMax: +mouthDwellMax.toFixed(1), busApproaching, busInLaneStopped, busSeen,
   };
   window.KERB_TRACK_STATE = st;
   return st;
 }
 
 /* ============ bus decision + risk instrumentation ============ */
+let stageWarn = null, stageStop = null;
 const BUS_LEN = 5.2;
 function freeGapAtMouth(bus) {
   const a = bus.x - 2, b = bus.x + 8;          // 10 m merge window ahead of the bus
@@ -826,7 +854,7 @@ function busLogic(v, L, gap, dt) {
           v.wantMerge = false; v.phase = 'inlane'; v.stopX = Math.max(7, v.x + 1);
           const dec = classifyBusStop(v);
           log(mouthBlocked ? '🚌 Bus bay entrance blocked by waiting cars. Bus is stopping in the traffic lane.' : bayBusy ? '🚌 Bay occupied by another bus. Stopping in the traffic lane.' : '🚌 Bus could not merge into the bay in time. Stopping in the traffic lane.');
-          log(`🧭 Bus stop cause: ${dec.cause} · gap ${dec.free_gap_m} m · approach ${dec.bus_speed} m/s`);
+          if (!TRACK_MODE) log(`🧭 Bus stop cause: ${dec.cause} · gap ${dec.free_gap_m} m · approach ${dec.bus_speed} m/s`);
         }
       } break;
     case 'toKerb':
@@ -845,6 +873,7 @@ function busLogic(v, L, gap, dt) {
     case 'inlane':
       if (Math.abs(v.x - v.stopX) < .3 && v.v < .1) {
         v.phase = 'inlaneStop'; v.stopT = 0;
+        if (inc) inc.doorsT = t;
         if (v.holdUnloading) {
           METRICS.unloading_prevented = true;
           log(`⏸️ Hold acknowledged, unloading held (lead ${((t - v.holdReqT) * TS).toFixed(1)} s).`);
@@ -888,7 +917,7 @@ function cull() {
 let inc = null, incN = 0, clearT = 0;
 const signOn = () => !!(inc && inc.confirmed);
 function openIncident(longW, busBlk, onRoad, bayMouth) {
-  inc = { id: ++incN, t0: t, clk: clock(), confirmed: false, confirmT: null, tl: [], mode: MODE };
+  inc = { id: ++incN, t0: t, warnT: t, clk: clock(), confirmed: false, confirmT: null, tl: [], mode: MODE };
   METRICS.incidents++;
   const why = busBlk ? 'bus forced into the traffic lane' : onRoad ? 'passengers on the carriageway' : bayMouth ? 'bus-bay access obstructed' : `${longW.length} long waiters`;
   tl(`Raised: kerb lane lost + ${why}`);
@@ -923,9 +952,20 @@ function engine(dt) {
     parkedZone = trk.kerb;
     longW = parkedZone.filter(v => v.dwell_s >= LONG_S);
     kerbLost = longW.length > 0;
-    busBlk = trk.busInLane > 0;
+    busBlk = trk.busInLane > 0 || (STAGE && trk.busInLaneStopped);
     bayMouth = trk.mouthBlocked;
     onRoad = 0;                                         // fine-tuned detector has no pedestrian class
+    if (STAGE) {
+      if (!stageWarn && trk.mouthDwellMax >= 30) {
+        stageWarn = { t, sim: +(t * TS).toFixed(1), wall: +(performance.now() / 1000).toFixed(1) };
+        log(`🟠 WATCH · early warning — tracked bay-mouth blockage ${trk.mouthDwellMax | 0} s${trk.busSeen ? ', bus in view' : ', bus not yet in view'} (before it stops)`);
+      }
+      if (stageWarn && !stageStop && trk.busInLaneStopped) {
+        stageStop = { t, sim: +(t * TS).toFixed(1), wall: +(performance.now() / 1000).toFixed(1) };
+        log(`🟠 early warning lead: ${((stageStop.t - stageWarn.t) * TS).toFixed(1)} s sim to bus stop; ${(stageStop.wall - stageWarn.wall).toFixed(1)} s stage clock`);
+      }
+      window.KERB_STAGE = { warn: stageWarn, stop: stageStop };
+    }
   }
   const feats = useSim
     ? verFeatures({ parkedZone, longW, kerbLost, busBlk, onRoad })
@@ -934,6 +974,7 @@ function engine(dt) {
       : [0, 0, 0, 0, 0, 0];                             // masked sim with no tracks
   const score = verScore(feats);
   const risk = riskState({ onRoad });
+  if (STAGE && (busBlk || (trk && trk.busInLaneStopped))) { risk.visibility = 'limited'; risk.reason = 'no pedestrian class'; }
   const bus = useSim ? (eb.find(v => v.intent === 'bus') || null) : null;   // no sim bus lookup on the camera path
   const busState = useSim ? busBoarding(bus) : { doorState: 'unknown', position: 'unknown', source: 'unknown' };
   const decision = bus && bus.decision ? bus.decision : null;
@@ -949,14 +990,26 @@ function engine(dt) {
   } else if (!inc && kerbLost && (busBlk || onRoad > 0 || bayMouth || longW.length >= 3))
     openIncident(longW, busBlk, onRoad, bayMouth);   // legacy rule when no weights
   if (inc) {
+    if (onRoad > 0 && !inc.escalated) {
+      inc.escalated = true;
+      log(`🚨 CRITICAL: passenger in lane during incident #${inc.id} — escalated, no auto-close.`);
+      tl('CRITICAL: passenger in lane — escalated');
+    }
+    if (STAGE && busBlk && !inc.escalated) {
+      inc.escalated = true;
+      log(`🚨 CRITICAL (stage): tracked bus stopped in lane, visibility limited — escalated, no auto-close.`);
+      tl('CRITICAL: bus stopped in lane, visibility limited');
+    }
     const bayClear = !kerbLost && !busBlk, paxClear = onRoad === 0;
     if (bayClear && !paxClear && !inc.splitLogged) {
       inc.splitLogged = true;
       log('🪧 Bay access cleared; pedestrian hazard remains — incident stays open (separate safety track).');
       tl('Bay access cleared, pedestrian hazard open');
     }
-    if (bayClear && paxClear && risk.visibility === 'clear') { clearT += dt; if (clearT > 3) closeIncident(inc.confirmed ? 'cleared after response' : 'cleared on its own, unverified'); }
-    else clearT = 0;
+    if (bayClear && paxClear && risk.visibility === 'clear' && !(STAGE && busBlk)) {
+      clearT += dt;
+      if (clearT > 3) closeIncident(inc.confirmed ? 'cleared after response' : inc.escalated ? 'cleared after escalation' : 'cleared on its own, unverified');
+    } else clearT = 0;
   }
   // decoy evaluation (simulator-only bookkeeping)
   if (useSim && t < decoyUntil + 20) { const dz = parkedZone.filter(v => v.decoy); decoyMaxStop = Math.max(decoyMaxStop, dz.length); decoyMaxDwell = Math.max(decoyMaxDwell, ...dz.map(v => v.parkedT * TS), 0); }
@@ -976,7 +1029,8 @@ function engine(dt) {
   if (kerbLost) state = 'WATCH · kerb lane lost';
   if (inc) state = !inc.confirmed ? 'UNVERIFIED · AWAIT WARDEN' : (busBlk || onRoad > 0) ? 'CRITICAL' : 'VERIFIED · HIGH';
   if (!inc && risk.visibility !== 'clear') state = 'WATCH · visibility limited';
-  const col = { 'NORMAL': '#16a34a', 'NORMAL · drop-offs': '#16a34a', 'WATCH · kerb lane lost': '#ca8a04', 'WATCH · bus in lane (short stops)': '#a16207', 'WATCH · visibility limited': '#b45309', 'UNVERIFIED · AWAIT WARDEN': '#7c3aed', 'VERIFIED · HIGH': '#ea580c', 'CRITICAL': '#dc2626' };
+  if (STAGE && stageWarn && !stageStop && !inc) state = 'WATCH · early warning';
+  const col = { 'NORMAL': '#16a34a', 'NORMAL · drop-offs': '#16a34a', 'WATCH · kerb lane lost': '#ca8a04', 'WATCH · bus in lane (short stops)': '#a16207', 'WATCH · visibility limited': '#b45309', 'WATCH · early warning': '#b45309', 'UNVERIFIED · AWAIT WARDEN': '#7c3aed', 'VERIFIED · HIGH': '#ea580c', 'CRITICAL': '#dc2626' };
   $('status').textContent = state; $('status').style.background = col[state];
 
   const blink = (Math.sin(t * 8) + 1) / 2;
@@ -1015,7 +1069,8 @@ function verScore(x) {
   return 1 / (1 + Math.exp(-s));
 }
 try { const s = parseFloat(localStorage.getItem('kerb_long_s')); if (s >= 60 && s <= 300) LONG_S = s; } catch { }
-function persistLongS() { try { localStorage.setItem('kerb_long_s', LONG_S); } catch { } }
+if (STAGE) LONG_S = 120;                       // frozen threshold on the stage preset
+function persistLongS() { if (STAGE) return; try { localStorage.setItem('kerb_long_s', LONG_S); } catch { } }
 const history = [];
 
 /* ============ run metrics (Phase 1 baseline) ============ */
@@ -1107,6 +1162,26 @@ function stepWarden(dt, s) {
 }
 
 /* ============ HUD ============ */
+function deadlineBarHtml(inc) {
+  const w = inc.warnT != null ? inc.warnT : inc.t0;
+  const e5 = w + CLIP_MB * 8 / UL['5G'];
+  const e4 = w + CLIP_MB * 8 / UL['4G'];
+  const doors = inc.doorsT != null ? inc.doorsT : null;
+  const end = Math.max(doors != null ? doors : t, e4, t + .1);
+  const span = Math.max(.1, end - w);
+  const pos = x => Math.max(0, Math.min(96, ((x - w) / span) * 100)).toFixed(1);
+  return `<div style="margin-top:6px">
+    <div class="muted" style="font-size:10px">Decision deadline (sim s)</div>
+    <div style="position:relative;height:30px;background:#0f172a;border-radius:5px;margin-top:3px">
+      <div style="position:absolute;left:${pos(e5)}%;top:0;bottom:0;width:2px;background:#22c55e"></div>
+      <div style="position:absolute;left:${pos(e4)}%;top:0;bottom:0;width:2px;background:#ef4444"></div>
+      <div style="position:absolute;left:${pos(doors != null ? doors : t)}%;top:0;bottom:0;width:2px;background:#38bdf8"></div>
+      <span style="position:absolute;left:2px;top:2px;font-size:9px;color:#94a3b8">warning</span>
+      <span style="position:absolute;left:${pos(e5)}%;top:15px;font-size:9px;color:#22c55e">5G ${(e5 - w).toFixed(1)}s</span>
+      <span style="position:absolute;left:${pos(e4)}%;top:2px;font-size:9px;color:#ef4444">4G ${(e4 - w).toFixed(1)}s</span>
+      <span style="position:absolute;right:2px;top:15px;font-size:9px;color:#38bdf8">doors</span>
+    </div></div>`;
+}
 let hudT = 0;
 function hud(s) {
   $('clk').textContent = clock();
@@ -1120,13 +1195,15 @@ function hud(s) {
   $('bs').textContent = s.busBlk ? 'stopped in traffic lane' : (!TRACK_MODE && eb.some(v => v.phase === 'bayStop')) ? 'in bay ✓' : '-';
   const bst = s.busState;
   $('doors').textContent = bst ? `${bst.doorState} · ${bst.position} · ${bst.source}` : '-';
-  $('risk').textContent = s.risk ? `${s.risk.exposure} pax · ${s.risk.conflict ? 'CONFLICT' : 'no conflict'}` : '-';
-  $('vis').textContent = s.risk ? s.risk.visibility : '-';
+  $('risk').textContent = STAGE ? 'unknown (no pedestrian class)'
+    : s.risk ? `${s.risk.exposure} pax · ${s.risk.conflict ? 'CONFLICT' : 'no conflict'}` : '-';
+  $('vis').textContent = STAGE ? (s.risk && s.risk.visibility === 'limited' ? 'limited — no pedestrian class' : 'unknown (no pedestrian class)')
+    : s.risk ? s.risk.visibility : '-';
   $('bcause').textContent = s.decision ? `${s.decision.cause} · gap ${s.decision.free_gap_m} m` : '-';
   $('rec').textContent = s.decision
     ? (s.decision.cause === 'mouth_blocked' ? 'redirect pick-ups → Gate B' : 'warden check · no redirect')
     : '-';
-  $('pr').textContent = s.onRoad;
+  $('pr').textContent = STAGE ? 'unknown (no pedestrian class)' : s.onRoad;
   $('sg').textContent = signOn() ? 'ON (human-confirmed)' : inc ? 'HELD (awaiting confirm)' : 'OFF';
   $('bConf').disabled = !(inc && !inc.confirmed); $('bFA').disabled = !(inc && !inc.confirmed);
   $('bDisp').disabled = warden.state === 'going' || warden.state === 'onsite';
@@ -1139,6 +1216,12 @@ function hud(s) {
   }
   $('hist').innerHTML = history.length ? history.slice(-4).map(h => `#${h.id} ${h.outcome} · ${h.dur.toFixed(1)} min`).join('<br>') : 'none';
   // network
+  if (STAGE) {
+    const sb = eb.find(v => v.intent === 'bus');
+    const simPax = peds.filter(p => p.kind === 'busroad' && onCarriage(p)).length;
+    const simLong = eb.filter(v => v.state === 'parked' && !v.gateB && v.parkedT * TS >= LONG_S).length;
+    $('simBody').innerHTML = `bus phase: ${sb ? sb.phase : '—'}<br>pax on carriageway: ${simPax}<br>long waiters: ${simLong}<br><span class="muted">evaluation only — not read by the camera path</span>`;
+  }
   $('clipT').textContent = `${uploadTime().toFixed(1)} s`;
   $('camN').textContent = Math.floor(UL[net] / PER_CAM);
   if (clip) {
@@ -1158,12 +1241,15 @@ function hud(s) {
     <div style="margin-top:4px"><b>Where:</b> Gate A kerb, eastbound kerb lane (${span})</div>
     <div><b>Source:</b> ${s.source === 'track' ? 'CAM 1 tracker · YOLO detections + IoU tracks' : 'simulator ground truth'}</div>
     ${s.decision ? `<div><b>Bus decision:</b> ${s.decision.cause} · free gap ${s.decision.free_gap_m} m · approach ${s.decision.bus_speed} m/s · decided ${s.decision.sim_s | 0} s</div>` : ''}
-    ${s.risk ? `<div><b>Risk:</b> exposure ${s.risk.exposure} · conflict ${s.risk.conflict ? 'yes' : 'no'} · visibility ${s.risk.visibility}</div>` : ''}
+    ${s.risk ? (STAGE
+      ? `<div><b>Risk:</b> pedestrians unknown (no pedestrian class) · visibility ${s.risk.visibility === 'limited' ? 'limited — no pedestrian class' : 'unknown (no pedestrian class)'}</div>`
+      : `<div><b>Risk:</b> exposure ${s.risk.exposure} · conflict ${s.risk.conflict ? 'yes' : 'no'} · visibility ${s.risk.visibility}</div>`) : ''}
     ${s.busState ? `<div><b>Doors:</b> ${s.busState.doorState} (${s.busState.position}) · <span class="muted">${s.busState.source}</span></div>` : ''}
-    <div><b>Recommended:</b> ${s.decision && s.decision.cause === 'mouth_blocked' ? 'redirect pick-ups to Gate B (mouth occupied)' : 'warden check · no redirect (mouth not the blocker)'}</div>
+    <div><b>Recommended:</b> ${STAGE ? 'unavailable — no camera-derived cause' : (s.decision && s.decision.cause === 'mouth_blocked' ? 'redirect pick-ups to Gate B (mouth occupied)' : 'warden check · no redirect (mouth not the blocker)')}</div>
     <div><b>Cause:</b> ${s.longW.length} ${s.source === 'track' ? 'tracked vehicle(s)' : 'car(s)'} waiting ≥ ${LONG_S | 0} s in the no-waiting zone (longest ${longest | 0} s)</div>
     <div><b>Safety impact:</b> ${s.busBlk ? 'bus stopped in the traffic lane · ' : ''}${s.onRoad} passenger(s) on the carriageway${s.longW.length >= 3 ? ' · kerb lane lost' : ''}</div>
     <div><b>Evidence:</b> live telemetry · snapshot · ${ev}</div>
+    ${deadlineBarHtml(inc)}
     <div><b>Input age:</b> CAM 1 ${(net === '5G' ? .2 + fxRand() * .2 : .4 + fxRand() * .5).toFixed(1)} s · CAM 2 ${(net === '5G' ? .2 + fxRand() * .2 : .4 + fxRand() * .5).toFixed(1)} s <span class="muted">(modelled)</span>${stale}</div>
     <div><b>Suggested:</b> ${warden.state === 'onsite' ? 'warden on site, moving cars along' : 'dispatch warden to Gate A kerb'} · check the Gate B crossing before redirecting</div>
     ${inc.confirmT != null ? `<div><b>Time to verify:</b> ${(inc.confirmT - inc.t0).toFixed(1)} s (real) ${inc.noClip ? '· confirmed on telemetry only' : '· with video'}</div>` : ''}
@@ -1175,17 +1261,17 @@ function confirmIncident(auto) {
   if (!inc || inc.confirmed) return false;
   inc.confirmed = true; inc.confirmT = t; inc.noClip = !(clip && clip.done);
   METRICS.verified++; METRICS.time_to_verify_s.push(+((t - inc.t0)).toFixed(1)); METRICS.interventions.confirm++;
-  if (!auto) { LONG_S = Math.max(60, LONG_S * .95); persistLongS(); }
+  if (!auto && !STAGE) { LONG_S = Math.max(60, LONG_S * .95); persistLongS(); }
   tl(`Warden confirmed${inc.noClip ? ' (before the clip arrived)' : ' after watching the clip'} · advisory sign ON`);
-  log(`🟠 Warden confirmed incident #${inc.id}. Sign is now ON. Long-wait limit tuned to ${LONG_S | 0} s.`);
+  log(`🟠 Warden confirmed incident #${inc.id}. Sign is now ON.${STAGE ? ' Threshold frozen at 120 s.' : ` Long-wait limit tuned to ${LONG_S | 0} s.`}`);
   sendPacket([wardenPt(), CELL, EDGE], 0x22c55e, 's', .5);
   return true;
 }
 $('bConf').onclick = () => confirmIncident(false);
 $('bFA').onclick = () => {
   if (!inc) return; METRICS.false_alerts++; METRICS.interventions.false_alarm++;
-  LONG_S = Math.min(300, LONG_S * 1.10); persistLongS();
-  log(`↩️ Warden marked it a false alarm. Long-wait limit raised to ${LONG_S | 0} s (stricter).`); closeIncident('false alarm');
+  if (!STAGE) { LONG_S = Math.min(300, LONG_S * 1.10); persistLongS(); }
+  log(`↩️ Warden marked it a false alarm.${STAGE ? ' Threshold frozen at 120 s.' : ` Long-wait limit raised to ${LONG_S | 0} s (stricter).`}`); closeIncident('false alarm');
 };
 function dispatchWarden(auto) {
   const lw = eb.filter(v => v.state === 'parked' && !v.gateB).sort((a, b) => b.parkedT - a.parkedT)[0];
@@ -1265,12 +1351,18 @@ $('m5').onclick = () => setNet('5G'); $('m4').onclick = () => setNet('4G');
 
 /* ============ loop ============ */
 let metaT = 0, prev = performance.now(); let S = null;
-log('Baseline: normal flow at the Gate A kerb. CAM 1 and CAM 2 are streaming events over 5G.');
+log('Baseline: normal flow at the Gate A kerb. CAM events stream over 4G or 5G; 5G matters for the evidence clip and uncabled live streams.');
 if (VERIFIER) { const c = VERIFIER.confusion; $('cm').innerHTML = `logistic gate · θ=${VERIFIER.theta} · F1=${VERIFIER.f1} (test n=${VERIFIER.n_test})<br>tp ${c.tp} · fp ${c.fp} · tn ${c.tn} · fn ${c.fn}`; }
 if (_q.has('mode') || _q.has('seed') || _q.has('source') || _q.has('mask') || _q.has('inj')) { $('modeRow').style.display = 'flex'; $('modeV').textContent = MODE + ' · seed ' + SEED + (TRACK_MODE ? ' · track' : '') + (MASK ? ' · sim masked' : '') + (INJ_FAST ? ' · inj fast' : ''); }
 if (TRACK_MODE) log('Detection source: CAM 1 tracker (YOLO + IoU). Simulator state is not read by the engine.');
 if (MASK) log('Simulator ground truth masked for this run.');
 $('bExp').onclick = () => exportMetrics();
+$('bLog').onclick = () => {
+  document.body.classList.toggle('full-log');
+  $('bLog').textContent = document.body.classList.contains('full-log') ? 'collapse log' : 'full log';
+};
+$('bSimHide').onclick = () => { $('simPanel').style.display = 'none'; };
+if (STAGE) $('simPanel').style.display = 'block';
 
 const params = new URLSearchParams(location.search);
 let autoDone = false, metricsExported = false;
@@ -1294,6 +1386,7 @@ function resetSim() {
   t = 0; nextArr = 26; lastArr = -99; arrivalCount = 0; waveLong = 0; lastWaveLong = 0; waveLogged = true;
   decoyUntil = -1; decoyQueue = 0; decoyT = 0; decoyMaxStop = 0; decoyMaxDwell = 0; decoyLogged = true;
   LONG_S = 120; redirect = false; staleUntil = -1; inc = null; incN = 0; clip = null; clearT = 0; verStreak = 0;
+  stageWarn = null; stageStop = null;
   timers.wave = 0; timers.bg = 0; timers.thru = 0; timers.wb = 0; timers.bus = 14; timers.zebra = 2;
   Object.assign(warden, { x: -25, z: 7.2, tx: -25, tz: 7.2, state: 'idle', actT: 0, idleT: 0 });
   drawSign(null); drawSign('');
@@ -1445,7 +1538,10 @@ function scriptTick(S) {
     replayLog('first actionable warning', `first actionable warning — ${c}${b.decision ? `, free gap ${b.decision.free_gap_m} m` : ''}`);
   }
   if (!st.stopped && b.phase === 'inlane' && b.v < .1) { st.stopped = true; replayLog('bus stopped in lane', 'bus stopped in the traffic lane, not in the bay'); }
-  if (!st.doors && b.phase === 'inlaneStop') { st.doors = true; st.doorT = t; replayLog('doors opened', 'doors opened in the live traffic lane'); }
+  if (!st.doors && b.phase === 'inlaneStop') {
+    st.doors = true; st.doorT = t; replayLog('doors opened', 'doors opened in the live traffic lane');
+    if (STAGE && stageWarn) log(`🟠 early warning lead to doors: ${((t - stageWarn.t) * TS).toFixed(1)} s sim`);
+  }
   if (st.doors && !st.holdTried && HOLD_WHEN === 'late') { st.holdTried = true; requestHold(); }
   if (TEST === 'occluded' && st.doors && !st.occ && t - st.doorT > .5) {
     st.occ = true; forceOcclude = true;

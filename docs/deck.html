@@ -73,7 +73,7 @@
     <div class="card" style="margin-top:52px; border-left:4px solid var(--gr); max-width:1560px">
       <div style="font-size:34px; line-height:1.35">
         A blocked kerb becomes a verified, location-specific incident with evidence,
-        <b class="gr">in 2.9 seconds of human time</b>.
+        <b class="gr">in 2.5 seconds of human time</b>.
       </div>
       <div class="mut" style="margin-top:10px; font-size:20px">
         Measured at the Gate A kerb: incident raised → evidence clip delivered → warden confirms.
@@ -117,7 +117,7 @@
     <div class="pipeline">
       <div class="pbox"><b>Camera frame</b><span>CAM 1 · 640×360 JPEG, every 600 ms</span></div>
       <div class="arrow">▶</div>
-      <div class="pbox"><b>YOLO11n</b><span>fine-tuned · mAP50 0.932 · 46 ms/frame warm</span></div>
+      <div class="pbox"><b>YOLO11n</b><span>fine-tuned · mAP50 0.932 · 69–125 ms/frame measured</span></div>
       <div class="arrow">▶</div>
       <div class="pbox"><b>IoU tracker</b><span>persistent IDs · per-ID dwell · 2-hit confirm</span></div>
       <div class="arrow">▶</div>
@@ -164,7 +164,7 @@
       <tr><td>Legal drop-off rush</td><td>up to 3 cars at the kerb, longest stop <b>20 s</b> (limit 120 s)</td><td class="gr"><b>no alert</b></td></tr>
       <tr><td>Stale crowd report</td><td>9 min 12 s old; live camera shows the bay clear</td><td><b>STALE</b> and conflicting — not escalated</td></tr>
       <tr><td>Reroute with pedestrians crossing</td><td>zebra check: people on the crossing, cars queued at Gate B</td><td>redirect <b class="rd">blocked</b></td></tr>
-      <tr><td>Genuine obstruction</td><td><b>5 cars ≥ 114 s</b>, longest <b>155 s</b>, kerb lane lost</td><td class="am"><b>incident raised</b>, evidence uploaded</td></tr>
+      <tr><td>Genuine obstruction</td><td><b>4 cars ≥ 120 s</b>, longest <b>144 s</b>, kerb lane lost</td><td class="am"><b>incident raised</b>, evidence uploaded</td></tr>
     </table>
     <div class="card" style="margin-top:30px; display:flex; align-items:center; gap:34px">
       <div class="big gr">1</div>
@@ -184,14 +184,14 @@
       <div class="card">
         <h3>Incident card · verbatim from the run</h3>
         <div class="kv" style="margin-top:6px">
-          <b>Where</b><span>Gate A kerb, eastbound kerb lane (x −15 to 1)</span>
+          <b>Where</b><span>Gate A kerb, eastbound kerb lane</span>
           <b>Source</b><span>simulator ground truth <span class="mut">(track mode: CAM 1 tracker)</span></span>
-          <b>Cause</b><span>5 car(s) waiting ≥ 114 s (longest 155 s)</span>
+          <b>Cause</b><span>4 car(s) waiting ≥ 120 s (longest 144 s)</span>
           <b>Safety</b><span>kerb lane lost · 0 passengers on carriageway</span>
           <b>Evidence</b><span>live telemetry · snapshot · clip received</span>
           <b>Input age</b><span>CAM 1 0.3 s · CAM 2 0.2 s <span class="mut">(modelled)</span></span>
           <b>Suggested</b><span>dispatch warden · check Gate B crossing first</span>
-          <b>Verify</b><span><b class="gr">2.9 s</b> from raise to warden confirm</span>
+          <b>Verify</b><span><b class="gr">2.5 s</b> from raise to warden confirm</span>
         </div>
       </div>
       <div>
@@ -218,21 +218,21 @@
   <!-- 6 IMPACT -->
   <section class="slide">
     <div class="kicker">Measured impact · matched seed</div>
-    <h2>A vs B: same arrivals, different policy</h2>
+    <h2>A vs B: matched seeds, different policy</h2>
     <table style="margin-top:0">
-      <tr><th style="width:34%">Metric</th><th style="width:24%">A · no intervention</th><th style="width:24%">B · reactive</th><th>Δ</th></tr>
-      <tr><td>Kerb obstruction</td><td class="num">451.4 s</td><td class="num">125.2 s</td><td class="num gr">−72.3 %</td></tr>
-      <tr><td>Bus delay</td><td class="num">375.6 s</td><td class="num">264.0 s</td><td class="num gr">−29.7 %</td></tr>
-      <tr><td>Mean vehicle travel</td><td class="num">164.1 s</td><td class="num">146.3 s</td><td class="num gr">−10.8 %</td></tr>
-      <tr><td>Pedestrian exposure</td><td class="num">558.8 person-s</td><td class="num">387.4 person-s</td><td class="num gr">−30.7 %</td></tr>
-      <tr><td>Incidents</td><td class="num">0</td><td class="num">1 <span class="mut" style="font-weight:400">(1 confirm · 1 dispatch · 3 warden moves)</span></td><td class="mut">—</td></tr>
+      <tr><th style="width:30%">Metric · mean (range)</th><th style="width:26%">A · no intervention</th><th style="width:26%">B · reactive</th><th>Δ mean</th></tr>
+      <tr><td>Kerb obstruction</td><td class="num">360.9 s <span class="mut">(211.2–503.8)</span></td><td class="num">213.1 s <span class="mut">(178.8–231.4)</span></td><td class="num gr">−41.0 %</td></tr>
+      <tr><td>Bus delay</td><td class="num">250.9 s <span class="mut">(115.6–317.0)</span></td><td class="num">279.9 s <span class="mut">(115.6–347.6)</span></td><td class="num am">+11.6 % (worse)</td></tr>
+      <tr><td>Mean vehicle travel</td><td class="num">159.8 s <span class="mut">(142.8–167.9)</span></td><td class="num">153.4 s <span class="mut">(142.8–158.2)</span></td><td class="num gr">−4.0 %</td></tr>
+      <tr><td>Pedestrian exposure</td><td class="num">343.8 person-s <span class="mut">(212.2–449.2)</span></td><td class="num">408.7 person-s <span class="mut">(212.2–470.0)</span></td><td class="num am">+18.9 % (worse)</td></tr>
+      <tr><td>Incidents</td><td class="num">0 in 5 seeds</td><td class="num">1 in 4 of 5 seeds <span class="mut">(seed 3: 0)</span></td><td class="mut">—</td></tr>
     </table>
     <div style="margin-top:26px; display:flex; gap:16px; flex-wrap:wrap">
-      <span class="chip">Seed 7</span><span class="chip">1,799.8 sim-s per run</span><span class="chip">Identical arrival stream</span><span class="chip">Traffic simulated</span>
+      <span class="chip">Seeds 1–5</span><span class="chip">1,799.8 sim-s per run</span><span class="chip">Mean (range)</span><span class="chip">Traffic simulated</span>
     </div>
     <div class="callout" style="margin-top:22px; border-color:var(--am)">
       <b>Mode C (predictive) is currently identical to B by design.</b> We do not claim a predictive benefit.
-      One seed only — these are not a distribution.
+      Five seeds (1–5), mean with min–max range: B lowers obstruction but raises bus delay and pedestrian exposure — a trade-off, not a clean win.
     </div>
     <div class="foot"><span>Files: prototype/metrics_A_7.json · metrics_B_7.json · metrics_C_7.json</span><span>6 / 8</span></div>
   </section>
