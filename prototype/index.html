@@ -402,6 +402,8 @@ async function cam2Tick() {
   } catch { cam2Det = 0; cam2Streak = 0; } finally { cam2Busy = false; }
 }
 const yoloCanvas = $('yolo'), yoloCtx = yoloCanvas.getContext('2d');
+$('yoloCap').textContent = 'CAM 1 · starting';
+$('ycap').textContent = 'starting';
 let fullCam = false;
 let perfMain = 0, perfCap = 0, perfDetN = 0, perfDetMs = 0, perfFrames = [], perfT = 0, capT = 0, pipT = 0;
 function displayCCTV(w, h) {
@@ -661,9 +663,13 @@ function drawYolo(j) {
   const W = Math.round(cw * pr), H = Math.round(ch * pr);
   if (!frameReady) return;
   if (W !== pipW || H !== pipH) {
-    if (W !== pipPendW || H !== pipPendH) { pipPendW = W; pipPendH = H; pipPendT = performance.now(); }
-    if (performance.now() - pipPendT < 300) return;
-    pipW = W; pipH = H; yoloCanvas.width = W; yoloCanvas.height = H;
+    if (pipW === 0) {
+      pipW = W; pipH = H; yoloCanvas.width = W; yoloCanvas.height = H;
+    } else {
+      if (W !== pipPendW || H !== pipPendH) { pipPendW = W; pipPendH = H; pipPendT = performance.now(); }
+      if (performance.now() - pipPendT < 300) return;
+      pipW = W; pipH = H; yoloCanvas.width = W; yoloCanvas.height = H;
+    }
   }
   yoloCtx.setTransform(pr, 0, 0, pr, 0, 0);
   yoloCtx.drawImage(frameCanvas, 0, 0, cw, ch);
@@ -2213,7 +2219,7 @@ function scriptMain() {
     capT += dt;
     if (capT >= .5) { capT = 0; if (!yoloBusy) yoloTick(); }
     panelT += dt;
-    if (panelT >= 1 / 6 && !panelBusy) { panelT = 0; panelBusy = true; captureFrame(); drawYolo(lastDet); panelBusy = false; }
+    if (panelT >= 1 / 10 && !panelBusy) { panelT = 0; panelBusy = true; captureFrame(); drawYolo(lastDet); panelBusy = false; }
     demand(dt); decide(dt); integrate(eb, dt); integrate(wb, dt); stepPeds(dt); cull();
     const S = engine(dt); stepWarden(dt, S); metricsTick(dt, S); pedAudit(dt, S);
     scriptTick(S);
@@ -2286,7 +2292,7 @@ function mainLoop(now) {
   capT += dt;
   if (capT >= .5) { capT = 0; if (!yoloBusy) yoloTick(); }
   panelT += dt;
-  if (panelT >= 1 / 6 && !panelBusy) { panelT = 0; panelBusy = true; captureFrame(); drawYolo(lastDet); panelBusy = false; }
+  if (panelT >= 1 / 10 && !panelBusy) { panelT = 0; panelBusy = true; captureFrame(); drawYolo(lastDet); panelBusy = false; }
   const rm0 = performance.now();
   if (fullCam) displayCCTV(innerWidth, innerHeight);
   else {
@@ -2308,6 +2314,7 @@ function mainLoop(now) {
   if (PERF) { perfT += dt; if (perfT > .5) { perfT = 0; updatePerf(); } }
 }
 loadPersistHistory();
+if (!PROBE) { captureFrame(); drawYolo(null); }
 if (params.get('probe') !== null) probeMain();
 else if (params.get('split') !== null) splitRecorded();
 else if (params.get('shift') !== null) shiftMain();
