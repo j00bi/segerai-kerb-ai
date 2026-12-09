@@ -167,6 +167,8 @@ const STAGE = _q.get('stage') === '1';
 const ETA_ACTIVE = STAGE || _q.get('eta') === '1';   // bus-due countdown (20 s/120 s policy unchanged)
 const NODET = _q.get('nodet') === '1' || _q.has('split');   // split-screen: one detector budget, none in panels
 const EMBED = _q.get('embed') === '1';
+const CAM2 = _q.get('cam2') === '1';
+const PROBE = _q.get('probe') === '1';
 const SOURCE = STAGE ? 'track' : (_q.get('source') || 'sim').toLowerCase();
 const TRACK_MODE = SOURCE === 'track';
 const MASK = _q.get('mask') === '1';     // poison sim-derived signals (proof harness)
@@ -298,8 +300,36 @@ cctvCam.lookAt(6, 0.5, 3.4);
 const CAP_W = 640, CAP_H = 360;
 const capCanvas = document.createElement('canvas');
 capCanvas.width = CAP_W; capCanvas.height = CAP_H;
-const capRenderer = new THREE.WebGLRenderer({ canvas: capCanvas, antialias: true, preserveDrawingBuffer: true });
-capRenderer.setPixelRatio(1); capRenderer.setSize(CAP_W, CAP_H);
+const capRenderer = new THREE.WebGLRenderer({ canvas: capCanvas, antialias: true, preserveDrawingBuffer: true });capRenderer.setPixelRatio(1); capRenderer.setSize(CAP_W, CAP_H);
+let cam2Renderer = null, cam2Cam = null, cam2Det = 0, cam2Busy = false, cam2T = 0, cam2Streak = 0;
+if (CAM2) {
+  cam2Renderer = new THREE.WebGLRenderer({ antialias: false });
+  cam2Renderer.setPixelRatio(1); cam2Renderer.setSize(480, 270);
+  cam2Renderer.domElement.style.display = 'none';
+  document.body.appendChild(cam2Renderer.domElement);
+  cam2Cam = new THREE.PerspectiveCamera(50, 480 / 270, .1, 300);
+  cam2Cam.position.set(CAMS[1].x, 7.2, CAMS[1].z);
+  cam2Cam.lookAt(6, .5, 3.4);
+}
+function cam2Frame(dt) {
+  if (!cam2Renderer) return;
+  cam2T += dt;
+  if (cam2T > 2) { cam2T = 0; cam2Tick(); }
+}
+async function cam2Tick() {
+  if (!cam2Renderer || cam2Busy) return; cam2Busy = true;
+  try {
+    cam2Renderer.render(scene, cam2Cam);
+    const blob = await new Promise(res => cam2Renderer.domElement.toBlob(res, 'image/jpeg', .8));
+    const fd = new FormData(); fd.append('file', blob, 'cam2.jpg');
+    const r = await fetch(BASE + 'yolo', { method: 'POST', body: fd });
+    if (!r.ok) throw new Error('yolo ' + r.status);
+    const j = await r.json();
+    cam2Det = j.count || 0;
+    cam2Streak = cam2Det > 0 ? cam2Streak + 1 : 0;
+    window.KERB_CAM2 = { det: cam2Det, streak: cam2Streak };
+  } catch { cam2Det = 0; cam2Streak = 0; } finally { cam2Busy = false; }
+}
 const yoloCanvas = $('yolo'), yoloCtx = yoloCanvas.getContext('2d');
 let fullCam = false;
 function renderCCTV(r, w, h) {
@@ -1020,6 +1050,7 @@ function engine(dt) {
   window.KERB_ETA = { eta_s: +etaS.toFixed(1), threshold: 40, active: ETA_ACTIVE, mouth_held: !!mouthHeld };
   const risk = riskState({ onRoad });
   if (STAGE && (busBlk || (trk && trk.busInLaneStopped))) { risk.visibility = 'limited'; risk.reason = 'no pedestrian class'; }
+  if (forceOcclude && CAM2 && cam2Streak >= 2) { risk.visibility = 'clear'; risk.resolvedBy = 'CAM 2'; }
   const bus = useSim ? (eb.find(v => v.intent === 'bus') || null) : null;   // no sim bus lookup on the camera path
   const busState = useSim ? busBoarding(bus) : { doorState: 'unknown', position: 'unknown', source: 'unknown' };
   const decision = bus && bus.decision ? bus.decision : null;
@@ -1302,7 +1333,7 @@ function hud(s) {
   $('risk').textContent = STAGE ? 'unknown (no pedestrian class)'
     : s.risk ? `${s.risk.exposure} pax · ${s.risk.conflict ? 'CONFLICT' : 'no conflict'}` : '-';
   $('vis').textContent = STAGE ? (s.risk && s.risk.visibility === 'limited' ? 'limited — no pedestrian class' : 'unknown (no pedestrian class)')
-    : s.risk ? s.risk.visibility : '-';
+    : s.risk ? `${s.risk.visibility}${s.risk.resolvedBy ? ' · resolved by ' + s.risk.resolvedBy : ''}` : '-';
   $('bcause').textContent = s.decision ? `${s.decision.cause} · gap ${s.decision.free_gap_m} m` : '-';
   $('rec').textContent = s.decision
     ? (s.decision.cause === 'mouth_blocked' ? 'redirect pick-ups → Gate B' : 'warden check · no redirect')
@@ -1338,7 +1369,7 @@ function hud(s) {
     $('clipS').innerHTML = clip.done ? `delivered in ${(clip.deliveredAt - clip.start).toFixed(1)} s (${clip.net}, modelled)` : `uploading ${(f * 100) | 0}% over ${clip.net}…`;
   } else { $('clipBar').style.width = '0%'; $('clipS').textContent = 'none'; }
   // incident card
-  if (!inc) { $('cardBody').innerHTML = '<span class="muted">No open incident.</span>'; return; }
+  if (!inc) { $('cardBody').innerHTML = `<span class="muted">No open incident.</span>${s.risk && s.risk.resolvedBy ? `<div class="muted">Visibility: clear · <b>resolved by ${s.risk.resolvedBy}</b> (vehicle re-acquired; no pedestrian class)</div>` : ''}`; return; }
   const longest = Math.max(0, ...s.longW.map(v => v.dwell_s != null ? v.dwell_s : v.parkedT * TS));
   const xs = s.longW.map(v => v.x).filter(v => Number.isFinite(v));
   const span = xs.length ? `x ${Math.min(...xs).toFixed(0)} to ${Math.max(...xs).toFixed(0)}` : s.longW.length ? `track IDs ${s.longW.map(v => '#' + v.id).join(', ')}` : '-';
@@ -1353,7 +1384,7 @@ function hud(s) {
     ${s.decision ? `<div><b>Bus decision:</b> ${s.decision.cause} · free gap ${s.decision.free_gap_m} m · approach ${s.decision.bus_speed} m/s · decided ${s.decision.sim_s | 0} s</div>` : ''}
     ${s.risk ? (STAGE
       ? `<div><b>Risk:</b> pedestrians unknown (no pedestrian class) · visibility ${s.risk.visibility === 'limited' ? 'limited — no pedestrian class' : 'unknown (no pedestrian class)'}</div>`
-      : `<div><b>Risk:</b> exposure ${s.risk.exposure} · conflict ${s.risk.conflict ? 'yes' : 'no'} · visibility ${s.risk.visibility}</div>`) : ''}
+      : `<div><b>Risk:</b> exposure ${s.risk.exposure} · conflict ${s.risk.conflict ? 'yes' : 'no'} · visibility ${s.risk.visibility}${s.risk.resolvedBy ? ' · <b>resolved by CAM 2</b> (vehicle re-acquired; no pedestrian class)' : ''}</div>`) : ''}
     ${s.busState ? `<div><b>Doors:</b> ${s.busState.doorState} (${s.busState.position}) · <span class="muted">${s.busState.source}</span></div>` : ''}
     <div><b>Recommended:</b> ${STAGE ? 'unavailable — no camera-derived cause' : (s.decision && s.decision.cause === 'mouth_blocked' ? 'redirect pick-ups to Gate B (mouth occupied)' : 'warden check · no redirect (mouth not the blocker)')}</div>
     <button id="bRep" class="b-gray" style="margin-top:8px" onclick="window.exportReport()">Export report</button>
@@ -1610,6 +1641,61 @@ function splitMain() {
   }, 500);
 }
 
+/* PROBE mode: ?probe=1 — one real photograph through the detector, outside the demo scene */
+async function probeMain() {
+  document.body.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'position:fixed;inset:0;background:#0b1220;color:#e2e8f0;font:18px system-ui;padding:24px;display:grid;grid-template-columns:1fr 1fr;gap:24px';
+  wrap.innerHTML = `<div><div style="font-size:26px;font-weight:700">SegeraAI · real-world frame probe</div>
+    <div style="color:#f59e0b;margin:6px 0 12px">domain gap · real photograph, model trained on rendered frames</div>
+    <img src="assets/probe.jpg" style="width:100%;border:1px solid #243044;border-radius:8px"></div>
+    <div><h3>Detector output (one frame)</h3><pre id="pr" style="white-space:pre-wrap;font-size:15px;line-height:1.5">running…</pre>
+    <div style="color:#94a3b8;margin-top:12px">Not part of the live demo scene. No pedestrian class exists.</div></div>`;
+  document.body.appendChild(wrap);
+  try {
+    const blob = await (await fetch('assets/probe.jpg')).blob();
+    const fd = new FormData(); fd.append('file', blob, 'probe.jpg');
+    const r = await fetch(BASE + 'yolo', { method: 'POST', body: fd });
+    const j = await r.json();
+    const dets = (j.detections || []).map(d => `${d.label} ${(d.conf ?? 0).toFixed(2)}`).join('\n') || '0 detections';
+    $('pr').textContent = `count: ${j.count}\ninfer: ${j.infer_ms} ms\n${dets}`;
+    window.KERB_PROBE = { count: j.count, detections: j.detections, infer_ms: j.infer_ms };
+  } catch (e) {
+    $('pr').textContent = 'detector offline';
+    window.KERB_PROBE = { error: String(e) };
+  }
+}
+
+/* SPLIT mode: ?split=1 — recorded comparison (live dual-sim not shipped) */
+function splitRecorded() {
+  document.body.classList.add('split');
+  const A = { ob: 360.9, pax: 343.8, bus: 250.9, inc: '0 / 5 seeds' };
+  const B = { ob: 213.1, pax: 408.7, bus: 279.9, inc: '4 / 5 seeds' };
+  const bar = document.createElement('div');
+  bar.id = 'splitBar';
+  bar.innerHTML = '<b>RECORDED COMPARISON</b><span>recorded, not live · seeds 1–5 mean · traffic simulated</span>';
+  document.body.appendChild(bar);
+  const wrap = document.createElement('div'); wrap.id = 'splitWrap';
+  const panel = (title, d, img) => `<div class="sp">
+    <div class="sp-h">${title}</div>
+    <img src="${img}" alt="${title} screenshot">
+    <div class="sp-n">obstruction <b>${d.ob} s</b> · person-s <b>${d.pax}</b><br>bus delay <b>${d.bus} s</b> · incidents <b>${d.inc}</b></div>
+    <div class="sp-b"><span>obstruction</span><i style="width:${d.ob / 360.9 * 100}%"></i><em>${d.ob} s</em></div>
+    <div class="sp-b"><span>exposure</span><i style="width:${d.pax / 408.7 * 100}%"></i><em>${d.pax}</em></div>
+    <div class="sp-b"><span>bus delay</span><i style="width:${d.bus / 279.9 * 100}%"></i><em>${d.bus} s</em></div>
+  </div>`;
+  wrap.innerHTML = panel('A · no intervention', A, 'split-A.png') + panel('B · alerts + warden', B, 'split-B.png');
+  document.body.appendChild(wrap);
+  const style = document.createElement('style');
+  style.textContent = `#splitWrap{display:flex;gap:10px;padding:8px;top:38px}
+  .sp{flex:1;background:#0b1220;border:1px solid #243044;border-radius:8px;padding:10px;color:#e2e8f0;font:18px system-ui;display:flex;flex-direction:column}
+  .sp-h{font-weight:700;font-size:24px;margin-bottom:6px}.sp img{width:100%;height:56%;object-fit:cover;border-radius:6px;border:1px solid #243044}
+  .sp-n{font-size:20px;line-height:1.35;margin:8px 0}
+  .sp-b{display:flex;align-items:center;gap:8px;font-size:16px;margin:3px 0}
+  .sp-b span{width:110px;color:#94a3b8}.sp-b i{height:14px;background:#38bdf8;border-radius:3px;display:inline-block}.sp-b em{font-style:normal;color:#cbd5e1}`;
+  document.head.appendChild(style);
+}
+
 /* SHIFT mode: ?shift=1 — 8 simulated hours fast-forward */
 function shiftSummary() {
   const ttv = METRICS.time_to_verify_s.length ? METRICS.time_to_verify_s.reduce((a, b) => a + b, 0) / METRICS.time_to_verify_s.length : null;
@@ -1750,7 +1836,7 @@ function scriptTick(S) {
   }
   if (st.doors && !st.holdTried && HOLD_WHEN === 'late') { st.holdTried = true; requestHold(); }
   if (TEST === 'occluded' && st.doors && !st.occ && t - st.doorT > .5) {
-    st.occ = true; forceOcclude = true;
+    st.occ = true; forceOcclude = true; cam2Det = 0; cam2Streak = 0;
     replayLog('visibility limited', 'passenger occluded by the bus (CAM 1); CAM 2 has no separate feed — did not help');
   }
   if (TEST === 'approach' && st.doors && !st.stoppedCar && t - st.doorT > .5) {
@@ -1824,6 +1910,7 @@ function scriptMain() {
     scriptTick(S);
     hudT += dt; if (hudT > .12) { hudT = 0; hud(S); }
     renderer.render(scene, cam);
+    cam2Frame(dt);
     if (!window.KERB_REPLAY.done && t < 120) requestAnimationFrame(frame);
     else if (!window.KERB_REPLAY.done) { window.KERB_REPLAY.done = true; window.KERB_REPLAY.timeout = true; }
   }
@@ -1884,6 +1971,7 @@ function mainLoop(now) {
   if (fullCam) renderCCTV(renderer, innerWidth, innerHeight);
   else {
     renderer.render(scene, cam);
+    cam2Frame(dt);
     const pw = Math.round(innerWidth * 0.28), ph = Math.round(pw * 9 / 16);
     renderer.setScissorTest(true);
     renderer.setViewport(innerWidth - pw - 12, 12, pw, ph);
@@ -1893,8 +1981,9 @@ function mainLoop(now) {
     renderer.setViewport(0, 0, innerWidth, innerHeight);
   }
 }
-/* split-screen was prototyped but not shipped: 2.2 fps measured, below the 20 fps bar */
-if (params.has('shift')) shiftMain();
+if (params.has('probe')) probeMain();
+else if (params.has('split')) splitRecorded();
+else if (params.has('shift')) shiftMain();
 else if (COMPARE) compareMain();
 else if (SCRIPT) scriptMain();
 else if (params.has('bench')) benchMain();
