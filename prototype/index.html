@@ -8,7 +8,22 @@
   body{margin:0;overflow:hidden;background:#0f172a;font-family:system-ui,Segoe UI,sans-serif;color:#e2e8f0}
   .panel{background:#1e293be6;border-radius:12px;padding:11px 13px;font-size:12.5px;box-shadow:0 6px 24px #0009}
   #hud{position:absolute;top:10px;left:10px;width:300px}
-  #side{position:absolute;top:10px;right:10px;width:340px;display:flex;flex-direction:column;gap:8px}
+  #side{position:absolute;top:10px;right:10px;width:340px;display:flex;flex-direction:column;gap:8px;max-height:calc(100vh - 20px);overflow-y:auto;z-index:4;scrollbar-width:thin;scrollbar-color:#475569 transparent}
+  #side::-webkit-scrollbar{width:6px}
+  #side::-webkit-scrollbar-thumb{background:#475569;border-radius:3px}
+  #sideHead{display:flex;justify-content:space-between;align-items:center;padding:7px 10px;flex:0 0 auto}
+  #sideHead b{font-size:13px;color:#93c5fd}
+  #sideToggle{padding:2px 8px;font-size:12px}
+  #sideBody{display:flex;flex-direction:column;gap:8px}
+  #sideExpand{display:none;width:44px;height:128px;flex-direction:column;align-items:center;justify-content:center;gap:8px;writing-mode:vertical-rl;font-size:11px;padding:8px 0}
+  #sideExpand .rail{letter-spacing:.06em}
+  body.side-collapsed #side{width:44px;overflow:hidden;background:transparent;box-shadow:none}
+  body.side-collapsed #sideHead,body.side-collapsed #sideBody{display:none}
+  body.side-collapsed #sideExpand{display:flex}
+  .sec{display:flex;flex-direction:column}
+  .secHead{width:100%;text-align:left;background:#1e293be6;color:#93c5fd;border-radius:10px;padding:8px 10px;font-size:13px;display:flex;justify-content:space-between;align-items:center;box-shadow:0 6px 24px #0009}
+  .secBody{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+  .sec.closed .secBody{display:none}
   h3{margin:0 0 6px;font-size:14.5px}
   h4{margin:0 0 6px;font-size:13px;color:#93c5fd}
   #status{font-weight:700;padding:7px;border-radius:8px;text-align:center;margin:4px 0 8px;background:#16a34a;transition:background .3s}
@@ -35,6 +50,12 @@
   #hint{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);font-size:11px;color:#64748b;background:#0f172acc;padding:4px 10px;border-radius:6px}
   #yolo{position:absolute;right:12px;bottom:12px;width:28vw;height:15.75vw;pointer-events:none;z-index:5;border-radius:8px;border:2px solid #334155;box-sizing:border-box}
   #yoloCap{position:absolute;right:14px;bottom:calc(15.75vw + 18px);font-size:11px;color:#22d3ee;background:#0f172acc;padding:2px 8px;border-radius:5px;z-index:6;pointer-events:none}
+  #pipHandle{position:absolute;height:22px;z-index:7;cursor:move;display:flex;align-items:center;padding:0 8px;font-size:11px;color:#cbd5e1;background:#1e293be6;border:1px solid #334155;border-radius:6px;user-select:none;touch-action:none}
+  body.fullcam #pipHandle{display:none}
+  #hud h3{display:flex;justify-content:space-between;align-items:center;gap:8px}
+  #hudToggle{padding:2px 7px;font-size:11px}
+  body.hud-collapsed #hud{width:auto;max-width:360px}
+  body.hud-collapsed #hud > *:not(h3){display:none!important}
   .minor{display:none} body.full-log .minor{display:block}
   #legend{position:absolute;left:10px;bottom:6px;font-size:11.5px;color:#94a3b8;background:#0f172acc;padding:4px 9px;border-radius:6px;z-index:6}
   #simPanel{border:1px dashed #f59e0b}
@@ -45,7 +66,7 @@
   .embed #hint,.embed #legend{display:none}
   .dev{border-top:1px solid #334155;padding:5px 0;font-size:11.5px}
   .dev:first-of-type{border-top:0}
-  body.fullcam #yolo{right:0;bottom:0;width:100vw;height:100vh;border-radius:0}
+  body.fullcam #yolo{left:0!important;top:0!important;right:0!important;bottom:0!important;width:100vw;height:100vh;border-radius:0}
   body.fullcam #yoloCap{left:12px;right:auto;bottom:12px;top:auto;font-size:13px}
 </style>
 <script type="importmap">
@@ -58,7 +79,7 @@
 <body>
 
 <div id="hud" class="panel">
-  <h3>SegeraAI · Station X (KL) · Gate A kerb</h3>
+  <h3>SegeraAI · Station X (KL) · Gate A kerb <button id="hudToggle" class="b-gray" title="collapse HUD">▾</button></h3>
   <div id="status">NORMAL</div>
   <div class="row"><span>Clock (traffic ×6)</span><span id="clk">-</span></div>
   <div class="row"><span>Next train</span><span id="trn">-</span></div>
@@ -96,56 +117,79 @@
 </div>
 
 <div id="side">
-  <div id="card" class="panel"><h4>Incident card</h4><div id="cardBody" class="muted">No open incident.</div></div>
-  <div class="panel">
-    <h4>Coordinator actions</h4>
-    <div class="btns">
-      <button id="bTow" class="b-red" disabled>Request tow</button>
-      <button id="bBarr" class="b-pur" disabled>Close Gate A barrier</button>
-      <button id="bOps" class="b-blue" disabled>Notify ops desk</button>
-      <button id="bReop" class="b-green" disabled>Reopen lane</button>
-      <button id="bHold" class="b-pur" disabled>Hold bus unloading (sim mechanic)</button>
-    </div>
-    <h4 style="margin-top:8px">Incident history</h4>
-    <div id="hist" class="muted">none</div>
+  <div id="sideHead" class="panel">
+    <b>Panels</b>
+    <button id="sideToggle" class="b-gray" title="collapse panels">▾</button>
   </div>
-  <div class="panel" id="simPanel" style="display:none">
-    <h4>simulator truth (evaluation only)</h4>
-    <div id="simBody" class="muted">-</div>
-    <button id="bSimHide" class="b-gray" style="margin-top:6px">hide panel</button>
-  </div>
-  <div class="panel" id="devices">
-    <h4>One alert · three devices <span class="muted">(simulated)</span></h4>
-    <div class="dev"><b>Warden phone</b><div id="devWarden" class="muted">standby</div></div>
-    <div class="dev"><b>Entrance sign</b><div id="devSign" class="muted">IDLE</div></div>
-    <div class="dev"><b>Driver tablet</b><div id="devTablet" class="muted">standby</div></div>
-  </div>
-  <div class="panel"><h4>Verifier (learned)</h4><div id="cm" class="muted">no weights — legacy rule active</div></div>
-  <div class="panel">
-    <h4>Network: where 5G / 4G is used · <span class="muted">network slice (simulated)</span></h4>
-    <div class="mode">Site uplink: <button id="m5" class="b-blue on">5G</button> <button id="m4" class="b-gray">4G</button></div>
-    <div class="muted" style="margin:4px 0 6px">Uplink speeds are <b>assumed placeholders</b> (5G 50 Mbps, 4G 10 Mbps). Replace them with your measured values.</div>
-    <table>
-      <tr><th>Data flow</th><th>Link</th><th>Size</th><th>Matters?</th></tr>
-      <tr><td>Camera events (positions, zones)</td><td>5G or 4G</td><td>~KB/s</td><td>No, both are fine</td></tr>
-      <tr class="hl"><td><b>Evidence clip upload</b> (camera → ops)</td><td><b>5G uplink</b></td><td>15 MB</td><td><b id="clipT">2.4 s</b> on this link</td></tr>
-      <tr class="hl"><td><b>Live camera streams</b> (no cabling)</td><td><b>5G uplink</b></td><td>4 Mbps each</td><td><b id="camN">12</b> streams per link</td></tr>
-      <tr><td>Text alert → warden phone</td><td>4G or 5G</td><td>~1 KB</td><td>No, under 1 s either way</td></tr>
-      <tr><td>Advisory sign command</td><td>4G or 5G</td><td>bytes</td><td>No (human confirms first)</td></tr>
-    </table>
-    <div style="margin-top:6px">Current clip: <span id="clipS" class="muted">none</span></div>
-    <div class="bar"><div id="clipBar"></div></div>
-    <div class="muted">Network times are in real seconds. Traffic runs at ×6.</div>
+  <button id="sideExpand" class="panel" title="expand panels"><span>▸</span><span class="rail">Panels</span></button>
+  <div id="sideBody">
+    <section class="sec open" id="secIncident">
+      <button class="secHead">Incident <span class="chev">▾</span></button>
+      <div class="secBody">
+        <div id="card" class="panel"><h4>Incident card</h4><div id="cardBody" class="muted">No open incident.</div></div>
+        <div class="panel">
+          <h4>Coordinator actions</h4>
+          <div class="btns">
+            <button id="bTow" class="b-red" disabled>Request tow</button>
+            <button id="bBarr" class="b-pur" disabled>Close Gate A barrier</button>
+            <button id="bOps" class="b-blue" disabled>Notify ops desk</button>
+            <button id="bReop" class="b-green" disabled>Reopen lane</button>
+            <button id="bHold" class="b-pur" disabled>Hold bus unloading (sim mechanic)</button>
+          </div>
+          <h4 style="margin-top:8px">Incident history</h4>
+          <div id="hist" class="muted">none</div>
+        </div>
+      </div>
+    </section>
+    <section class="sec open" id="secNetwork">
+      <button class="secHead">Network <span class="chev">▾</span></button>
+      <div class="secBody">
+        <div class="panel">
+          <h4>Network: where 5G / 4G is used · <span class="muted">network slice (simulated)</span></h4>
+          <div class="mode">Site uplink: <button id="m5" class="b-blue on">5G</button> <button id="m4" class="b-gray">4G</button></div>
+          <div class="muted" style="margin:4px 0 6px">Uplink speeds are <b>assumed placeholders</b> (5G 50 Mbps, 4G 10 Mbps). Replace them with your measured values.</div>
+          <table>
+            <tr><th>Data flow</th><th>Link</th><th>Size</th><th>Matters?</th></tr>
+            <tr><td>Camera events (positions, zones)</td><td>5G or 4G</td><td>~KB/s</td><td>No, both are fine</td></tr>
+            <tr class="hl"><td><b>Evidence clip upload</b> (camera → ops)</td><td><b>5G uplink</b></td><td>15 MB</td><td><b id="clipT">2.4 s</b> on this link</td></tr>
+            <tr class="hl"><td><b>Live camera streams</b> (no cabling)</td><td><b>5G uplink</b></td><td>4 Mbps each</td><td><b id="camN">12</b> streams per link</td></tr>
+            <tr><td>Text alert → warden phone</td><td>4G or 5G</td><td>~1 KB</td><td>No, under 1 s either way</td></tr>
+            <tr><td>Advisory sign command</td><td>4G or 5G</td><td>bytes</td><td>No (human confirms first)</td></tr>
+          </table>
+          <div style="margin-top:6px">Current clip: <span id="clipS" class="muted">none</span></div>
+          <div class="bar"><div id="clipBar"></div></div>
+          <div class="muted">Network times are in real seconds. Traffic runs at ×6.</div>
+        </div>
+        <div class="panel" id="devices">
+          <h4>One alert · three devices <span class="muted">(simulated)</span></h4>
+          <div class="dev"><b>Warden phone</b><div id="devWarden" class="muted">standby</div></div>
+          <div class="dev"><b>Entrance sign</b><div id="devSign" class="muted">IDLE</div></div>
+          <div class="dev"><b>Driver tablet</b><div id="devTablet" class="muted">standby</div></div>
+        </div>
+      </div>
+    </section>
+    <section class="sec" id="secModel">
+      <button class="secHead">Model <span class="chev">▸</span></button>
+      <div class="secBody">
+        <div class="panel"><h4>Verifier (learned)</h4><div id="cm" class="muted">no weights — legacy rule active</div></div>
+        <div class="panel" id="simPanel" style="display:none">
+          <h4>simulator truth (evaluation only)</h4>
+          <div id="simBody" class="muted">-</div>
+          <button id="bSimHide" class="b-gray" style="margin-top:6px">hide panel</button>
+        </div>
+      </div>
+    </section>
   </div>
 </div>
 
-<div id="hint">Drag to rotate · scroll to zoom · CAM 1 = the detector's view · traffic is simulated by the scenario engine</div>
+<div id="hint">Drag to rotate · scroll to zoom · H side panel · N network · drag CAM 1 handle (double-click resets) · traffic simulated</div>
 <div class="panel" id="shiftBox" style="display:none;position:absolute;left:14px;bottom:40px;z-index:7;min-width:300px;font-size:12px">
   <h4 id="shiftTitle">8-hour shift</h4>
   <div id="shiftBody">-</div>
 </div>
 <div id="legend">Real AI = YOLO + tracker + verifier · Rules = zones/dwell · Simulated = traffic, network, bus-hold mechanic</div>
 <canvas id="yolo"></canvas>
+<div id="pipHandle">CAM 1 · drag</div>
 <div id="yoloCap">CAM 1 · waiting for yolo-host…</div>
 
 <script type="module">
@@ -611,6 +655,7 @@ $('bCam').onclick = () => {
   fullCam = !fullCam;
   document.body.classList.toggle('fullcam', fullCam);
   $('bCam').textContent = fullCam ? 'Back to 3D view' : 'CAM 1 view';
+  if (!fullCam) applyPip();
 };
 CAMS.forEach((c, i) => { box(.18, 4, .18, 0x1f2937, c.x, 2, c.z); box(.8, .45, .5, 0xe5e7eb, c.x, 4.1, c.z - .2); label(`CAM ${i + 1}`, c.x, 5.1, c.z, '#0e7490cc', '#fff', .7); });
 const CELL = new THREE.Vector3(3, 9.2, 12);
@@ -1507,6 +1552,89 @@ $('bLog').onclick = () => {
 $('bSimHide').onclick = () => { $('simPanel').style.display = 'none'; };
 if (STAGE) $('simPanel').style.display = 'block';
 if (EMBED) document.body.classList.add('embed');
+
+/* ============ UI shell: side panel, sections, HUD toggle, draggable PiP ============ */
+const SIDE_KEY = 'segera.ui.side', SEC_KEY = 'segera.ui.sections', HUD_KEY = 'segera.ui.hud', PIP_KEY = 'segera.ui.pip';
+const sideEl = $('side');
+function setSide(collapsed, save) {
+  document.body.classList.toggle('side-collapsed', collapsed);
+  if (save) try { localStorage.setItem(SIDE_KEY, collapsed ? '1' : '0'); } catch { }
+}
+try { if (localStorage.getItem(SIDE_KEY) === '1') setSide(true, false); } catch { }
+$('sideToggle').onclick = () => setSide(true, true);
+$('sideExpand').onclick = () => setSide(false, true);
+
+const secs = { incident: $('secIncident'), network: $('secNetwork'), model: $('secModel') };
+let secState = { incident: true, network: true, model: false };
+try { const j = JSON.parse(localStorage.getItem(SEC_KEY) || '{}'); for (const k in secState) if (typeof j[k] === 'boolean') secState[k] = j[k]; } catch { }
+function applySecs() {
+  for (const k in secs) {
+    secs[k].classList.toggle('closed', !secState[k]);
+    const c = secs[k].querySelector('.chev'); if (c) c.textContent = secState[k] ? '▾' : '▸';
+  }
+}
+function saveSecs() { try { localStorage.setItem(SEC_KEY, JSON.stringify(secState)); } catch { } }
+for (const k in secs) secs[k].querySelector('.secHead').onclick = () => { secState[k] = !secState[k]; applySecs(); saveSecs(); };
+applySecs();
+
+function toggleSide() { setSide(!document.body.classList.contains('side-collapsed'), true); }
+function openNetwork() {
+  setSide(false, true);
+  secState.network = true; applySecs(); saveSecs();
+  secs.network.scrollIntoView({ block: 'nearest' });
+}
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === 'h') { toggleSide(); e.preventDefault(); }
+  else if (k === 'n') { openNetwork(); e.preventDefault(); }
+});
+
+function setHud(collapsed, save) {
+  document.body.classList.toggle('hud-collapsed', collapsed);
+  $('hudToggle').textContent = collapsed ? '▸' : '▾';
+  if (save) try { localStorage.setItem(HUD_KEY, collapsed ? '1' : '0'); } catch { }
+}
+try { if (localStorage.getItem(HUD_KEY) === '1') setHud(true, false); } catch { }
+$('hudToggle').onclick = () => setHud(!document.body.classList.contains('hud-collapsed'), true);
+
+const yoloEl = $('yolo'), pipHandle = $('pipHandle');
+let pipMoved = false, pipPos = null, pipDrag = null;
+try {
+  const j = JSON.parse(localStorage.getItem(PIP_KEY) || 'null');
+  if (j && Number.isFinite(j.left) && Number.isFinite(j.top)) { pipPos = { left: j.left, top: j.top }; pipMoved = true; }
+} catch { }
+function pipDefault() { const w = yoloEl.offsetWidth, h = yoloEl.offsetHeight; return { left: innerWidth - w - 12, top: innerHeight - h - 12 }; }
+function pipClamp(p) {
+  const w = yoloEl.offsetWidth, h = yoloEl.offsetHeight;
+  return { left: Math.min(Math.max(p.left, 8), Math.max(8, innerWidth - w - 8)), top: Math.min(Math.max(p.top, 34), Math.max(34, innerHeight - h - 8)) };
+}
+function applyPip() {
+  if (document.body.classList.contains('fullcam')) return;
+  const p = pipClamp(pipPos || pipDefault());
+  pipPos = p;
+  yoloEl.style.left = p.left + 'px'; yoloEl.style.top = p.top + 'px'; yoloEl.style.right = 'auto'; yoloEl.style.bottom = 'auto';
+  pipHandle.style.left = p.left + 'px'; pipHandle.style.top = (p.top - 26) + 'px'; pipHandle.style.width = yoloEl.offsetWidth + 'px';
+}
+applyPip();
+addEventListener('resize', () => { pipPos = pipMoved ? pipClamp(pipPos) : pipDefault(); applyPip(); });
+pipHandle.addEventListener('pointerdown', e => {
+  if (document.body.classList.contains('fullcam')) return;
+  pipDrag = { dx: e.clientX - pipPos.left, dy: e.clientY - pipPos.top };
+  pipHandle.setPointerCapture(e.pointerId); e.preventDefault();
+});
+pipHandle.addEventListener('pointermove', e => {
+  if (!pipDrag) return;
+  pipPos = pipClamp({ left: e.clientX - pipDrag.dx, top: e.clientY - pipDrag.dy });
+  pipMoved = true; applyPip();
+});
+pipHandle.addEventListener('pointerup', () => {
+  if (!pipDrag) return; pipDrag = null;
+  try { localStorage.setItem(PIP_KEY, JSON.stringify(pipPos)); } catch { }
+});
+pipHandle.addEventListener('dblclick', () => {
+  pipMoved = false; pipPos = pipDefault(); applyPip();
+  try { localStorage.removeItem(PIP_KEY); } catch { }
+});
 
 const params = new URLSearchParams(location.search);
 let autoDone = false, metricsExported = false;
