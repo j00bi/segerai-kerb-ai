@@ -64,6 +64,8 @@
   .embed #hint,.embed #legend{display:none}
   .dev{border-top:1px solid #334155;padding:5px 0;font-size:11.5px}
   .dev:first-of-type{border-top:0}
+  @keyframes redflash{0%,100%{background:#a855f7}50%{background:#ef4444}}
+  .flash{animation:redflash .25s 3}
   #autoBar{position:absolute;top:8px;left:50%;transform:translateX(-50%);z-index:9;display:flex;flex-direction:column;align-items:center;gap:5px;pointer-events:none}
   #autoBanner{background:#7c3aed;color:#fff;font:700 12px system-ui;padding:5px 12px;border-radius:6px;letter-spacing:.04em}
   #autoSteps{display:flex;gap:4px}
@@ -103,6 +105,7 @@
   <div class="row"><span>Visibility</span><span id="vis">-</span></div>
   <div class="row"><span>Bus stop cause</span><span id="bcause">-</span></div>
   <div class="row"><span>Recommended</span><span id="rec">-</span></div>
+  <div class="row" id="redRow" style="display:none"><span>Redirect</span><span id="redState">-</span></div>
   <div class="row"><span>Passengers on carriageway</span><span id="pr">0</span></div>
   <div class="row"><span>Advisory sign</span><span id="sg">OFF</span></div>
   <div class="row" id="modeRow" style="display:none"><span>Run mode</span><span id="modeV">-</span></div>
@@ -920,10 +923,20 @@ function spawnAlight(v, z0, z1, atLane) {
   METRICS.alight_count += n;
   log(atLane ? `🚌 ${n} passengers alighting at the lane` : `🚌 ${n} passengers alighting at the bay`);
 }
+function spawnBoard(v, z0, atLane) {
+  if (v.holdUnloading) return;
+  const n = 2 + (rnd() * 3 | 0);
+  for (let i = 0; i < n; i++) {
+    const x = clamp(v.x + rand(-1.2, 1.2), -14, 14);
+    addPed({ kind: 'busroad', bus: v, board: true, x, z: 8.2, tx: v.x + rand(-.8, .8), tz: z0, delay: 2 / TS + i * .3 });
+  }
+  log(atLane ? `🚌 ${n} passengers boarding at the lane` : `🚌 ${n} passengers boarding at the bay`);
+}
 function blockedAt(p, nx, nz) {
   // a pedestrian only waits before ENTERING a lane; once inside a lane they keep walking and cars wait for them
   for (const v of eb.concat(wb)) {
     if (v === p.bus || Math.abs(p.z - v.z) < .95) continue;
+    if (p.board) continue;                      // boarders cross; traffic yields once they are in the lane
     const dx = (nx - v.x) * v.dir;
     if (Math.abs(nz - v.z) < .95 && dx > -(v.len / 2 + .35) && dx < v.len / 2 + .35 + v.v * .9) return true;
   }
@@ -943,13 +956,14 @@ function stepPeds(dt) {
   }
 }
 function arrive(p) {
+  if (p.board) METRICS.board_count++;
   if (p.kind === 'pax' && p.car && p.car.state === 'parked') { p.car.boarded = true; p.car.leaveAt = p.car.parkedT + 1.0; }
 }
 
 /* ============ trains & demand ============ */
 const PERIOD = 42; let nextArr = 26, lastArr = -99, arrivalCount = 0, waveLong = 0, lastWaveLong = 0, waveLogged = true;
 let decoyUntil = -1, decoyQueue = 0, decoyT = 0, decoyMaxStop = 0, decoyMaxDwell = 0, decoyLogged = true;
-let redirect = false, staleUntil = -1;
+let redirect = false, staleUntil = -1, redirectMoved = 0;
 const timers = { wave: 0, bg: 0, thru: 0, wb: 0, bus: 14, zebra: 2 };
 
 function spawnPickup() {
@@ -1050,7 +1064,7 @@ function busLogic(v, L, gap, dt) {
         if (BENCH) {
           const n = 3 + (rnd() * 3 | 0);
           for (let i = 0; i < n; i++) { const x = v.x - 1.8 + i * .9; addPed({ kind: 'bus', x, z: 6.85, tx: x + rand(-1, 1), tz: 8.8, delay: i * .35 }); }
-        } else spawnAlight(v, 6.85, 8.8, false);
+        } else { spawnAlight(v, 6.85, 8.8, false); spawnBoard(v, 6.85, false); }
       } break;
     case 'bayStop': v.stopT += dt; v.hold = true; if (v.stopT > 4) { v.hold = false; v.stopX = BAY1 - 2.8; v.phase = 'exit'; } break;
     case 'exit': v.wantMerge = true; v.mergeTo = 0; if (!v.chg && safeChange(v, 0, eb)) { v.wantMerge = false; startChange(v, 0); v.stopX = null; v.phase = 'go'; } break;
@@ -1068,6 +1082,7 @@ function busLogic(v, L, gap, dt) {
           log(`⚠️ ${n} bus passengers stepping out onto the carriageway.`);
         } else {
           spawnAlight(v, 2.8, 8.2, true);
+          spawnBoard(v, 2.8, true);
         }
       } break;
     case 'inlaneStop':
@@ -1351,12 +1366,12 @@ const METRICS = {
   mode: MODE, seed: SEED, injection: null,
   sim_s: 0, obstruction_s: 0, obstruction_episodes: 0,
   incidents: 0, verified: 0, false_alerts: 0, time_to_verify_s: [],
-  interventions: { dispatch: 0, confirm: 0, false_alarm: 0, tow: 0, barrier: 0, ops: 0, reopen: 0, redirect: 0, warden_move: 0 },
+  interventions: { dispatch: 0, confirm: 0, false_alarm: 0, tow: 0, barrier: 0, ops: 0, reopen: 0, redirect: 0, redirect_moved: 0, warden_move: 0 },
   bus_delay_s: 0, bus_block_episodes: 0,
   travel_s: [], vehicles_exited: 0,
   ped_exposure_person_s: 0, ped_exposure_max: 0,
   warning_lead_time_s: null, pax_person_seconds_in_lane: 0, unloading_prevented: false,
-  alight_count: 0, alight_exposure_person_s: 0,
+  alight_count: 0, alight_exposure_person_s: 0, board_count: 0, board_exposure_person_s: 0,
   hold_requests: 0, hold_too_late: 0,
   gateB_queue_max: 0,
   evidence_before_deadline_5g: null, evidence_margin_5g: null,
@@ -1373,11 +1388,11 @@ function resetMetrics() {
     injection: null,
     sim_s: 0, obstruction_s: 0, obstruction_episodes: 0,
     incidents: 0, verified: 0, false_alerts: 0, time_to_verify_s: [],
-    interventions: { dispatch: 0, confirm: 0, false_alarm: 0, tow: 0, barrier: 0, ops: 0, reopen: 0, redirect: 0, warden_move: 0 },
+    interventions: { dispatch: 0, confirm: 0, false_alarm: 0, tow: 0, barrier: 0, ops: 0, reopen: 0, redirect: 0, redirect_moved: 0, warden_move: 0 },
     bus_delay_s: 0, bus_block_episodes: 0, travel_s: [], vehicles_exited: 0,
     ped_exposure_person_s: 0, ped_exposure_max: 0, _obstructing: false, _busBlk: false,
     warning_lead_time_s: null, pax_person_seconds_in_lane: 0, unloading_prevented: false,
-    alight_count: 0, alight_exposure_person_s: 0,
+    alight_count: 0, alight_exposure_person_s: 0, board_count: 0, board_exposure_person_s: 0, board_count: 0, board_exposure_person_s: 0,
     hold_requests: 0, hold_too_late: 0, gateB_queue_max: 0,
     evidence_before_deadline_5g: null, evidence_margin_5g: null,
     evidence_before_deadline_4g: null, evidence_margin_4g: null,
@@ -1399,6 +1414,8 @@ function metricsTick(dt, s) {
   } else METRICS._busBlk = false;
   if (s.onRoad > 0) METRICS.ped_exposure_person_s = +(METRICS.ped_exposure_person_s + s.onRoad * dt * TS).toFixed(1);
   for (const p of peds) if (p.alight && onCarriage(p)) METRICS.alight_exposure_person_s = +(METRICS.alight_exposure_person_s + dt * TS).toFixed(1);
+  window.KERB_PEDS = peds.filter(p => p.board).map(p => ({ x: +p.x.toFixed(1), z: +p.z.toFixed(1), delay: +p.delay.toFixed(2), tx: +p.tx.toFixed(1), tz: +p.tz.toFixed(1) }));
+  for (const p of peds) if (p.board && onCarriage(p)) METRICS.board_exposure_person_s = +(METRICS.board_exposure_person_s + dt * TS).toFixed(1);
   METRICS.ped_exposure_max = Math.max(METRICS.ped_exposure_max, s.onRoad);
   const gb = eb.filter(v => v.gateB && v.v < .3).length;
   METRICS.gateB_queue_max = Math.max(METRICS.gateB_queue_max, gb);
@@ -1542,7 +1559,8 @@ function hud(s) {
     $('vis').textContent = s.risk && s.risk.visibility === 'limited' ? 'limited' : 'clear';
     $('bcause').textContent = tx.cause;
     $('rec').textContent = tx.rec;
-    $('pr').parentElement.style.display = 'none';
+    $('pr').parentElement.style.display = 'flex';
+    $('pr').textContent = 'not measured';
   } else {
     $('doors').textContent = bst ? `${bst.doorState} · ${bst.position} · ${bst.source}` : '-';
     $('risk').textContent = s.risk ? `${s.risk.exposure} pax · ${s.risk.conflict ? 'CONFLICT' : 'no conflict'}` : '-';
@@ -1552,8 +1570,10 @@ function hud(s) {
       ? (s.decision.cause === 'mouth_blocked' ? 'redirect pick-ups → Gate B' : 'warden check · no redirect')
       : '-';
     $('pr').parentElement.style.display = 'flex';
-    $('pr').textContent = s.onRoad;
+    $('pr').textContent = STAGE ? 'not measured' : s.onRoad;
   }
+  if (redirect) { $('redRow').style.display = 'flex'; $('redState').textContent = `Gate B · ${redirectMoved} moved`; }
+  else $('redRow').style.display = 'none';
   $('sg').textContent = signOn() ? 'ON (human-confirmed)' : inc ? 'HELD (awaiting confirm)' : 'OFF';
   const devId = inc ? `#${inc.id} · ${inc.kind === 'breakdown' ? 'bus breakdown' : 'kerb obstruction'}` : null;
   $('devWarden').textContent = inc ? `${devId} — respond Gate A` : 'standby';
@@ -1574,7 +1594,7 @@ function hud(s) {
     const sb = eb.find(v => v.intent === 'bus');
     const simPax = peds.filter(p => p.kind === 'busroad' && onCarriage(p)).length;
     const simLong = eb.filter(v => v.state === 'parked' && !v.gateB && v.parkedT * TS >= LONG_S).length;
-    $('simBody').innerHTML = `bus phase: ${sb ? sb.phase : '—'}<br>pax on carriageway: ${simPax}<br>long waiters: ${simLong}<br><span class="muted">evaluation only — not read by the camera path</span>`;
+    $('simBody').innerHTML = `bus phase: ${sb ? sb.phase : '—'}<br>pax on carriageway: ${simPax}<br>alight ${METRICS.alight_count} · board ${METRICS.board_count}<br>long waiters: ${simLong}<br><span class="muted">evaluation only — not read by the camera path</span>`;
   }
   $('clipT').textContent = `${uploadTime().toFixed(1)} s`;
   $('camN').textContent = Math.floor(UL[net] / PER_CAM);
@@ -1642,11 +1662,30 @@ function dispatchWarden(auto) {
 }
 $('bDisp').onclick = () => dispatchWarden(false);
 $('bRed').onclick = () => {
-  if (redirect) { redirect = false; log('Redirect to Gate B turned off.'); $('bRed').textContent = 'Redirect pick-ups → Gate B'; return; }
+  if (redirect) {
+    redirect = false; $('bRed').textContent = 'Redirect pick-ups → Gate B';
+    $('redRow').style.display = 'none';
+    const away = eb.filter(v => v.gateB).length;
+    log(`↪️ Redirect off — ${away} pick-up(s) still at Gate B.`);
+    return;
+  }
   const onZebra = peds.filter(p => p.kind === 'zebra' && onCarriage(p)).length;
   const qB = eb.filter(v => v.x > 12 && v.x < 24 && v.v < .3).length;
-  if (onZebra >= 3 || qB >= 3) { zebraHL.material.opacity = .7; log(`⛔ Reroute not advised: Gate B crossing busy (${onZebra} people crossing, ${qB} cars queued). Pushing pick-ups there would move the risk onto the crossing.`); if (inc) tl('Reroute check failed: Gate B crossing at risk'); return; }
-  redirect = true; METRICS.interventions.redirect++; $('bRed').textContent = 'Stop redirect'; log(`↪️ Reroute check passed (${onZebra} people crossing, ${qB} queued). New pick-ups are directed to Gate B.`); if (inc) tl('Pick-ups redirected to Gate B (check passed)');
+  if (onZebra >= 3 || qB >= 3) {
+    const reason = qB >= 3 ? `Gate B queue full (${qB})` : `${onZebra} people on the crossing`;
+    log(`↪️ redirect blocked — ${reason}`);
+    $('bRed').classList.remove('flash'); void $('bRed').offsetWidth; $('bRed').classList.add('flash');
+    if (inc) tl(`Redirect blocked — ${reason}`);
+    return;
+  }
+  const targets = eb.filter(v => v.intent === 'pickup' && !v.gateB && (v.state === 'parked' || v.state === 'approach'));
+  for (const v of targets) { v.gateB = true; v.zone0 = 21.5; v.stopX = rand(23, 28); v.state = 'go'; v.moveAlong = true; }
+  redirect = true; redirectMoved += targets.length;
+  METRICS.interventions.redirect++; METRICS.interventions.redirect_moved += targets.length;
+  $('bRed').textContent = 'Stop redirect';
+  $('redRow').style.display = 'flex'; $('redState').textContent = `Gate B · ${redirectMoved} moved`;
+  log(`↪️ ${targets.length} waiting pick-ups redirected to Gate B · kerb cleared`);
+  if (inc) tl(`${targets.length} pick-up(s) redirected to Gate B`);
 };
 function injectWaiters() {
   let n = 0;
