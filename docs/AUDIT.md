@@ -114,12 +114,15 @@ stopwatch to the HUD will see a mismatch; the UI says `Clock (traffic ×6)` but 
 
 ## 4. Security and reliability findings
 
-Ranked Critical → Low. Each is reproducible.
+Ranked Critical → Low, with the owner-accepted item first. Each is reproducible.
 
-### C1 — Demo access token is published in the public repository
-`README.md:20` and the repo homepage URL carry `?k=<TOKEN>`. Anyone who finds the repo can open the
-demo. Also cached in GitHub's history.
-*Fix:* rotate the token, remove it from README and homepage, keep the URL distributable by hand.
+### A1 — Published demo token and public link (accepted risk, not a finding)
+`README.md:20` and the repo homepage URL carry `?k=<TOKEN>`. **The owner has confirmed this is
+intended**: the demo link is meant to be shareable straight from the repository for judging.
+Recorded here so the decision is explicit rather than accidental, with the residual risk stated:
+anyone who sees the repo can reach the demo, and the token stays in Git history. If that ever needs
+to change, rotate `TOKEN=`, reissue the URL, and the rest of the gate already works (cookie, 24 h
+expiry, `401` without it).
 
 ### C2 — No incident persistence, so no audit trail
 Incidents, decisions and timelines live in page memory; `localStorage` holds only UI state. A refresh
@@ -230,7 +233,7 @@ at ~1.4–9.5 fps depending on viewport, which slows the sim clock (not a bug, a
 
 | # | Issue | Sev | Where |
 |---|---|---|---|
-| 1 | Demo token published in public repo | Critical | `README.md:20`, repo homepage |
+| 1 | Published demo token / public link | Accepted | owner decision, `README.md:20` |
 | 2 | No incident persistence or audit trail | Critical | `index.html` (memory only) |
 | 3 | Dev `PUT /save` writes to disk, unauthenticated | Critical | `prototype/serve.py:38` |
 | 4 | No roles/authorization on the API | High | `serve_public.py`, `serve.py` |
