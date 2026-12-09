@@ -1,0 +1,7 @@
+prototype/yolo_runs/
+prototype/*.json
+mvp/runs/
+mvp/sim/*.xml
+mvp/sim/*.osm
+mvp/sim/*.rou*
+mvp/sim/*.png

@@ -1,0 +1,18 @@
+<configuration>
+    <input>
+        <net-file value="klsentral.net.xml"/>
+        <route-files value="trips.fixed.rou.xml"/>
+    </input>
+    <time>
+        <begin value="0"/>
+        <end value="600"/>
+        <step-length value="1"/>
+    </time>
+    <output>
+        <fcd-output value="fcd.xml"/>
+    </output>
+    <report>
+        <no-step-log value="true"/>
+        <no-warnings value="true"/>
+    </report>
+</configuration>

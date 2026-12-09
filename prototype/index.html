@@ -1,0 +1,970 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Station Kerb Safety · AI NXT 2026 prototype</title>
+<style>
+  body{margin:0;overflow:hidden;background:#0f172a;font-family:system-ui,Segoe UI,sans-serif;color:#e2e8f0}
+  .panel{background:#1e293be6;border-radius:12px;padding:11px 13px;font-size:12.5px;box-shadow:0 6px 24px #0009}
+  #hud{position:absolute;top:10px;left:10px;width:300px}
+  #side{position:absolute;top:10px;right:10px;width:340px;display:flex;flex-direction:column;gap:8px}
+  h3{margin:0 0 6px;font-size:14.5px}
+  h4{margin:0 0 6px;font-size:13px;color:#93c5fd}
+  #status{font-weight:700;padding:7px;border-radius:8px;text-align:center;margin:4px 0 8px;background:#16a34a;transition:background .3s}
+  .row{display:flex;justify-content:space-between;margin:2.5px 0;gap:8px}
+  .row span:last-child{font-weight:600;text-align:right}
+  .btns{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+  button{padding:6px 8px;border:0;border-radius:7px;cursor:pointer;font-weight:600;font-size:11.5px}
+  button:disabled{opacity:.35;cursor:not-allowed}
+  .b-red{background:#ef4444;color:#fff}.b-blue{background:#3b82f6;color:#fff}.b-green{background:#22c55e;color:#052e16}
+  .b-amb{background:#f59e0b;color:#1c1917}.b-pur{background:#a855f7;color:#fff}.b-gray{background:#475569;color:#fff}
+  #log{margin-top:8px;max-height:190px;overflow:auto;font-size:11px;color:#94a3b8;border-top:1px solid #334155;padding-top:6px}
+  #log div{margin-bottom:3px}
+  table{width:100%;border-collapse:collapse;font-size:11px}
+  td,th{padding:3px 4px;border-bottom:1px solid #334155;text-align:left;vertical-align:top}
+  th{color:#94a3b8;font-weight:600}
+  .hl{background:#f59e0b22}
+  .bar{height:8px;background:#334155;border-radius:4px;overflow:hidden;margin:4px 0}
+  .bar div{height:100%;background:#f97316;width:0%}
+  .tag{display:inline-block;padding:1px 6px;border-radius:5px;font-size:10.5px;font-weight:700}
+  .mode button{padding:4px 10px}
+  .mode .on{outline:2px solid #fff}
+  .muted{color:#94a3b8;font-size:10.5px}
+  #card .tl{max-height:90px;overflow:auto;color:#cbd5e1;font-size:10.5px;margin-top:4px}
+  #hint{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);font-size:11px;color:#64748b;background:#0f172acc;padding:4px 10px;border-radius:6px}
+  #yolo{position:absolute;right:12px;bottom:12px;width:28vw;height:15.75vw;pointer-events:none;z-index:5;border-radius:8px;border:2px solid #334155;box-sizing:border-box}
+  #yoloCap{position:absolute;right:14px;bottom:calc(15.75vw + 18px);font-size:11px;color:#22d3ee;background:#0f172acc;padding:2px 8px;border-radius:5px;z-index:6;pointer-events:none}
+  body.fullcam #yolo{right:0;bottom:0;width:100vw;height:100vh;border-radius:0}
+  body.fullcam #yoloCap{left:12px;right:auto;bottom:12px;top:auto;font-size:13px}
+</style>
+<script type="importmap">
+{"imports":{
+  "three":"./vendor/three.module.js",
+  "three/addons/":"./vendor/addons/"
+}}
+</script>
+</head>
+<body>
+
+<div id="hud" class="panel">
+  <h3>Station X (KL) · Gate A kerb</h3>
+  <div id="status">NORMAL</div>
+  <div class="row"><span>Clock (traffic ×6)</span><span id="clk">-</span></div>
+  <div class="row"><span>Next train</span><span id="trn">-</span></div>
+  <div class="row"><span>Pick-up surge forecast</span><span id="fc">-</span></div>
+  <div class="row"><span>Cars stopped in no-waiting zone</span><span id="pz">0</span></div>
+  <div class="row"><span>Long waiters (≥ <span id="th">120</span> s)</span><span id="lw">0</span></div>
+  <div class="row"><span>Kerb lane</span><span id="kl">open</span></div>
+  <div class="row"><span>Model score</span><span id="ms">-</span></div>
+  <div class="row"><span>YOLO (CAM 1)</span><span id="ycap">-</span></div>
+  <div class="row"><span>Bus</span><span id="bs">-</span></div>
+  <div class="row"><span>Passengers on carriageway</span><span id="pr">0</span></div>
+  <div class="row"><span>Advisory sign</span><span id="sg">OFF</span></div>
+  <div class="btns">
+    <button id="bInj" class="b-red">Inject: cars waiting at bay mouth</button>
+    <button id="bConf" class="b-blue" disabled>Warden: confirm</button>
+    <button id="bFA" class="b-gray" disabled>Warden: false alarm</button>
+    <button id="bDisp" class="b-green">Dispatch warden</button>
+    <button id="bRed" class="b-pur">Redirect pick-ups → Gate B</button>
+    <button id="bDec" class="b-amb">Decoy: drop-off rush</button>
+    <button id="bStale" class="b-amb">Decoy: stale report</button>
+    <button id="bCam" class="b-gray">CAM 1 view</button>
+  </div>
+  <div id="log"></div>
+</div>
+
+<div id="side">
+  <div id="card" class="panel"><h4>Incident card</h4><div id="cardBody" class="muted">No open incident.</div></div>
+  <div class="panel">
+    <h4>Coordinator actions</h4>
+    <div class="btns">
+      <button id="bTow" class="b-red" disabled>Request tow</button>
+      <button id="bBarr" class="b-pur" disabled>Close Gate A barrier</button>
+      <button id="bOps" class="b-blue" disabled>Notify ops desk</button>
+      <button id="bReop" class="b-green" disabled>Reopen lane</button>
+    </div>
+    <h4 style="margin-top:8px">Incident history</h4>
+    <div id="hist" class="muted">none</div>
+  </div>
+  <div class="panel"><h4>Verifier (learned)</h4><div id="cm" class="muted">no weights — legacy rule active</div></div>
+  <div class="panel">
+    <h4>Network: where 5G / 4G is used</h4>
+    <div class="mode">Site uplink: <button id="m5" class="b-blue on">5G</button> <button id="m4" class="b-gray">4G</button></div>
+    <div class="muted" style="margin:4px 0 6px">Uplink speeds are <b>assumed placeholders</b> (5G 50 Mbps, 4G 10 Mbps). Replace them with your measured values.</div>
+    <table>
+      <tr><th>Data flow</th><th>Link</th><th>Size</th><th>Matters?</th></tr>
+      <tr><td>Camera events (positions, zones)</td><td>5G or 4G</td><td>~KB/s</td><td>No, both are fine</td></tr>
+      <tr class="hl"><td><b>Evidence clip upload</b> (camera → ops)</td><td><b>5G uplink</b></td><td>15 MB</td><td><b id="clipT">2.4 s</b> on this link</td></tr>
+      <tr class="hl"><td><b>Live camera streams</b> (no cabling)</td><td><b>5G uplink</b></td><td>4 Mbps each</td><td><b id="camN">12</b> streams per link</td></tr>
+      <tr><td>Text alert → warden phone</td><td>4G or 5G</td><td>~1 KB</td><td>No, under 1 s either way</td></tr>
+      <tr><td>Advisory sign command</td><td>4G or 5G</td><td>bytes</td><td>No (human confirms first)</td></tr>
+    </table>
+    <div style="margin-top:6px">Current clip: <span id="clipS" class="muted">none</span></div>
+    <div class="bar"><div id="clipBar"></div></div>
+    <div class="muted">Network times are in real seconds. Traffic runs at ×6.</div>
+  </div>
+</div>
+
+<div id="hint">Drag to rotate · scroll to zoom · CAM 1 = the detector's view · traffic is simulated by the scenario engine</div>
+<canvas id="yolo"></canvas>
+<div id="yoloCap">CAM 1 · waiting for yolo-host…</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+/* path prefix so the page survives being mounted under /some/subpath */
+const BASE = (() => { const p = location.pathname.replace(/[^/]*$/, ''); return p.endsWith('/') ? p : p + '/'; })();
+
+/* ============ basics ============ */
+const TS = 6;                         // traffic clock: sim seconds per real second
+let LONG_S = 120;                     // long-wait threshold (sim s), tuned by warden feedback
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const $ = id => document.getElementById(id);
+let t = 0;
+const clock = () => { const s = 17 * 3600 + 30 * 60 + t * TS; const h = s / 3600 | 0, m = (s % 3600) / 60 | 0, ss = s % 60 | 0; return `${h}:${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}`; };
+function log(m) { $('log').innerHTML = `<div><b>${clock()}</b> · ${m}</div>` + $('log').innerHTML; }
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(devicePixelRatio); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0f172a);
+
+const F = 46; let aspect = innerWidth / innerHeight;
+const cam = new THREE.OrthographicCamera(-F * aspect / 2, F * aspect / 2, F / 2, -F / 2, -300, 500);
+cam.position.set(45, 52, 48); cam.lookAt(0, 0, 5);
+const controls = new OrbitControls(cam, renderer.domElement);
+controls.target.set(0, 0, 5); controls.enableDamping = true; controls.maxPolarAngle = Math.PI / 2.3;
+controls.minZoom = .6; controls.maxZoom = 3.5;
+addEventListener('resize', () => { aspect = innerWidth / innerHeight; cam.left = -F * aspect / 2; cam.right = F * aspect / 2; cam.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+scene.add(new THREE.HemisphereLight(0xdbeafe, 0x334155, 1.0));
+const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(25, 45, 18); sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, { left: -50, right: 50, top: 50, bottom: -50, near: 1, far: 200 });
+scene.add(sun);
+
+const mat = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: .8, ...extra });
+function box(w, h, d, color, x, y, z, parent = scene, extra = {}) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(color, extra));
+  m.position.set(x, y, z); m.castShadow = true; m.receiveShadow = true; parent.add(m); return m;
+}
+const LABELS = [];
+function label(text, x, y, z, bg = '#0f172acc', fg = '#e2e8f0', s = 1) {
+  const c = document.createElement('canvas'), ctx = c.getContext('2d');
+  ctx.font = 'bold 40px system-ui'; const w = ctx.measureText(text).width + 30;
+  c.width = w; c.height = 60; ctx.font = 'bold 40px system-ui';
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, w, 60); ctx.fillStyle = fg; ctx.fillText(text, 15, 44);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
+  sp.scale.set(w / 60 * 1.1 * s, 1.1 * s, 1); sp.position.set(x, y, z); sp.renderOrder = 10; scene.add(sp); LABELS.push(sp); return sp;
+}
+
+/* ============ layout ============ */
+const X0 = -34, X1 = 34, KERB = 4.7, BAY0 = 3, BAY1 = 13, ZONE0 = -15, ZONE1 = 3, ZEBRA = 18;
+const DOOR_A = { x: -9, z: 9.3 }, DOOR_B = { x: 22, z: 9.3 };
+const ZL = { 0: 3.6, 1: 1.6, 2: 5.8, w0: -3.6, w1: -1.6 };
+
+box(74, .4, 52, 0x3f5a3a, 0, -.2, 4);                    // ground
+box(68, .06, 9.4, 0x374151, 0, .03, 0);                  // carriageway
+box(10, .06, 2.2, 0x374151, 8, .03, 5.8);                // bus bay
+box(37, .2, 4.8, 0xcbd5e1, -15.5, .1, 7.1);              // station sidewalk (west of bay)
+box(10, .2, 2.6, 0xcbd5e1, 8, .1, 8.2);                  // behind bay
+box(21, .2, 4.8, 0xcbd5e1, 23.5, .1, 7.1);               // east of bay
+box(68, .2, 3.8, 0xa3aab5, 0, .1, -6.6);                 // opposite sidewalk
+// markings
+for (const z of [-.12, .12]) { box(30, .02, .08, 0xfacc15, -2.2, .07, z); box(13, .02, .08, 0xfacc15, 27.5, .07, z); box(14, .02, .08, 0xfacc15, -27, .07, z); }
+for (let x = -33; x < 33; x += 2.4) { if (Math.abs(x - ZEBRA) < 2) continue; box(1.2, .02, .1, 0xf1f5f9, x, .07, 2.6); box(1.2, .02, .1, 0xf1f5f9, x, .07, -2.6); }
+for (const z of [4.38, 4.52]) box(ZONE1 - ZONE0, .02, .07, 0xfacc15, (ZONE0 + ZONE1) / 2, .07, z);  // no-waiting double yellow
+for (let x = BAY0 + .3; x < BAY1; x += 1.2) box(.6, .02, .1, 0xf1f5f9, x, .07, 4.72);              // bay dashes
+for (let z = -4.2; z <= 4.21; z += .9) box(2.2, .02, .45, 0xf1f5f9, ZEBRA, .07, z);                // zebra
+// overlays
+const ov = (w, d, c, x, z) => { const m = box(w, .03, d, c, x, .1, z, scene, { transparent: true, opacity: 0 }); m.castShadow = false; return m; };
+const kerbHL = ov(ZONE1 - ZONE0, 2, 0xef4444, (ZONE0 + ZONE1) / 2, 3.6);
+const roadHL = ov(5, 2, 0xf97316, 7, 3.6);
+const zebraHL = ov(2.6, 9.4, 0xf97316, ZEBRA, 0);
+
+// station
+box(32, 5, 7.5, 0xe2e8f0, -1, 2.7, 13.3);
+box(30, 1.6, .1, 0x60a5fa, -1, 2.7, 9.52, scene, { roughness: .15 });
+box(7, .3, 2.6, 0x94a3b8, DOOR_A.x, 3.4, 9.0);
+for (const x of [-12.2, -5.8]) box(.25, 3.3, .25, 0x64748b, x, 1.75, 7.9);
+box(3, 2.4, .2, 0x1e293b, DOOR_A.x, 1.4, 9.45);
+box(8, 3.5, 5, 0xd6d3d1, 23, 1.95, 12);
+box(2.5, 2.2, .2, 0x1e293b, DOOR_B.x, 1.3, 9.45);
+label('STATION · GATE A', DOOR_A.x, 6.6, 11, '#1d4ed8cc');
+label('GATE B', DOOR_B.x, 4.6, 11, '#1d4ed8cc', '#fff', .9);
+label('No-waiting zone', -6, .9, 3.6, '#7f1d1dcc', '#fff', .7);
+label('Bus bay', 8, .9, 5.8, '#14532dcc', '#fff', .7);
+// elevated rail + train
+box(84, .5, 3, 0x6b7280, 0, 6, 21);
+for (let x = -40; x <= 40; x += 10) box(.8, 6, .8, 0x9ca3af, x, 3, 21);
+const train = new THREE.Group();
+for (let i = 0; i < 3; i++) { box(7.4, 2, 2.4, 0xf1f5f9, i * 7.8, 0, 0, train); box(7.4, .35, 2.45, 0x2563eb, i * 7.8, -.4, 0, train); box(6.6, .6, 2.46, 0x1e293b, i * 7.8, .35, 0, train, { roughness: .3 }); }
+train.position.set(-90, 7.3, 21); scene.add(train);
+// opposite side scenery
+box(10, 6, 7, 0x94a3b8, -20, 3, -14); box(8, 9, 8, 0x7dd3fc, 0, 4.5, -15, scene, { roughness: .25, metalness: .2 }); box(12, 4, 7, 0xa8a29e, 20, 2, -14);
+for (const [x, z] of [[-28, -7], [-12, -7.2], [8, -7.4], [26, -7], [-30, 7.8], [30, 7.8]]) { box(.4, 1.2, .4, 0x78350f, x, .6, z); box(1.7, 1.7, 1.7, 0x15803d, x, 2, z); }
+
+/* ============ network devices ============ */
+const CAMS = [{ x: -4, z: 5.4 }, { x: 15, z: 5.4 }];
+/* fixed CCTV camera at CAM 1 — the view YOLO gets (labels hidden, like a real feed) */
+const cctvCam = new THREE.PerspectiveCamera(50, 16 / 9, 0.3, 300);
+cctvCam.position.set(CAMS[0].x - 9, 7.2, CAMS[0].z + 1.6);
+cctvCam.lookAt(6, 0.5, 3.4);
+
+/* ============ camera feed + YOLO adapter (the seam) ============ */
+const CAP_W = 640, CAP_H = 360;
+const capCanvas = document.createElement('canvas');
+capCanvas.width = CAP_W; capCanvas.height = CAP_H;
+const capRenderer = new THREE.WebGLRenderer({ canvas: capCanvas, antialias: true, preserveDrawingBuffer: true });
+capRenderer.setPixelRatio(1); capRenderer.setSize(CAP_W, CAP_H);
+const yoloCanvas = $('yolo'), yoloCtx = yoloCanvas.getContext('2d');
+let fullCam = false;
+function renderCCTV(r, w, h) {
+  const old = cctvCam.aspect; cctvCam.aspect = w / h; cctvCam.updateProjectionMatrix();
+  LABELS.forEach(l => l.visible = false);
+  r.render(scene, cctvCam);
+  LABELS.forEach(l => l.visible = true);
+  cctvCam.aspect = old; cctvCam.updateProjectionMatrix();
+}
+function drawYolo(j) {
+  const cw = yoloCanvas.clientWidth, ch = yoloCanvas.clientHeight;
+  yoloCanvas.width = cw; yoloCanvas.height = ch;
+  yoloCtx.clearRect(0, 0, cw, ch);
+  const sx = cw / CAP_W, sy = ch / CAP_H;
+  yoloCtx.lineWidth = 2; yoloCtx.font = 'bold 12px ui-monospace,monospace';
+  for (const d of j.detections) {
+    const [x1, y1, x2, y2] = d.box;
+    yoloCtx.strokeStyle = '#22c55e';
+    yoloCtx.strokeRect(x1 * sx, y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy);
+    yoloCtx.fillStyle = '#22c55e';
+    yoloCtx.fillText(`${d.label} ${d.conf}`, x1 * sx + 2, Math.max(12, y1 * sy - 4));
+  }
+  $('ycap').textContent = `${j.count} det · ${j.infer_ms} ms`;
+  $('yoloCap').textContent = `CAM 1 · YOLO ${j.count} detections · ${j.infer_ms} ms`;
+}
+let yoloBusy = false;
+async function yoloTick() {
+  if (yoloBusy) return; yoloBusy = true;
+  try {
+    renderCCTV(capRenderer, CAP_W, CAP_H);
+    const blob = await new Promise(res => capCanvas.toBlob(res, 'image/jpeg', 0.8));
+    const fd = new FormData(); fd.append('file', blob, 'frame.jpg');
+    const r = await fetch(BASE + 'yolo', { method: 'POST', body: fd });
+    if (!r.ok) throw new Error('yolo ' + r.status);
+    drawYolo(await r.json());
+  } catch (e) {
+    $('yoloCap').textContent = 'CAM 1 · yolo-host offline';
+    $('ycap').textContent = 'offline';
+  } finally { yoloBusy = false; }
+}
+setInterval(yoloTick, 600);   // ~47 ms/frame on CPU after warm-up
+$('bCam').onclick = () => {
+  fullCam = !fullCam;
+  document.body.classList.toggle('fullcam', fullCam);
+  $('bCam').textContent = fullCam ? 'Back to 3D view' : 'CAM 1 view';
+};
+CAMS.forEach((c, i) => { box(.18, 4, .18, 0x1f2937, c.x, 2, c.z); box(.8, .45, .5, 0xe5e7eb, c.x, 4.1, c.z - .2); label(`CAM ${i + 1}`, c.x, 5.1, c.z, '#0e7490cc', '#fff', .7); });
+const CELL = new THREE.Vector3(3, 9.2, 12);
+box(.3, 3.2, .3, 0x334155, 3, 6.8, 12);
+for (const a of [0, 2.1, 4.2]) { const p = box(.15, 1.1, .5, 0xf8fafc, 3 + Math.cos(a) * .3, 8.4, 12 + Math.sin(a) * .3); p.rotation.y = -a; }
+const cellLed = box(.35, .35, .35, 0x22d3ee, 3, 9.2, 12, scene, { emissive: 0x22d3ee, emissiveIntensity: 1.2 });
+label('5G small cell', 3, 10.4, 12, '#0e7490cc', '#fff', .8);
+const EDGE = new THREE.Vector3(-27, 2.9, 12.5);
+box(3, 2.4, 2.6, 0x334155, -27, 1.4, 12.5);
+const edgeLed = box(.5, .2, .05, 0x22c55e, -27, 2, 11.18, scene, { emissive: 0x22c55e, emissiveIntensity: 1.5 });
+label('Ops / edge server', -27, 4.2, 12.5, '#334155cc', '#fff', .8);
+// static link lines
+function line(a, b, color) { const g = new THREE.BufferGeometry().setFromPoints([a, b]); const l = new THREE.Line(g, new THREE.LineDashedMaterial({ color, dashSize: .5, gapSize: .35, transparent: true, opacity: .55 })); l.computeLineDistances(); scene.add(l); }
+CAMS.forEach(c => line(new THREE.Vector3(c.x, 4.2, c.z), CELL, 0x22d3ee));
+line(CELL, EDGE, 0x94a3b8);
+
+// advisory sign (gantry facing oncoming eastbound traffic)
+box(.2, 3.2, .2, 0x1f2937, -22, 1.6, 5.1);
+const signBack = box(.2, 1.3, 4.2, 0x111827, -22, 3.6, 3.2, scene, { emissive: 0x000000 });
+const sCan = document.createElement('canvas'); sCan.width = 512; sCan.height = 128;
+const sctx = sCan.getContext('2d'); const sTex = new THREE.CanvasTexture(sCan);
+const signFace = new THREE.Mesh(new THREE.PlaneGeometry(4.1, 1.2), new THREE.MeshBasicMaterial({ map: sTex }));
+signFace.position.set(-22.11, 3.6, 3.2); signFace.rotation.y = -Math.PI / 2; scene.add(signFace);
+let signText = '';
+function drawSign(txt) {
+  if (txt === signText) return; signText = txt;
+  sctx.fillStyle = '#0b0f17'; sctx.fillRect(0, 0, 512, 128); sctx.textAlign = 'center';
+  if (txt) { sctx.fillStyle = '#f59e0b'; sctx.font = 'bold 40px monospace'; const [a, b] = txt.split('|'); sctx.fillText(a, 256, 54); sctx.fillText(b, 256, 104); }
+  else { sctx.fillStyle = '#334155'; sctx.font = 'bold 34px monospace'; sctx.fillText('— IDLE —', 256, 76); }
+  sTex.needsUpdate = true;
+}
+drawSign(null); signText = null; drawSign('');
+label('Advisory sign', -22, 5.6, 4, '#78350fcc', '#fff', .7);
+
+// warden
+const warden = { x: -25, z: 7.2, tx: -25, tz: 7.2, state: 'idle', g: new THREE.Group(), actT: 0, idleT: 0 };
+{ const b = new THREE.Mesh(new THREE.BoxGeometry(.45, .85, .45), mat(0xf97316, { emissive: 0xf97316, emissiveIntensity: .25 })); b.position.y = .55; b.castShadow = true;
+  const h = new THREE.Mesh(new THREE.BoxGeometry(.34, .34, .34), mat(0xfde68a)); h.position.y = 1.15;
+  const cap = new THREE.Mesh(new THREE.BoxGeometry(.38, .1, .38), mat(0x1e3a8a)); cap.position.y = 1.36;
+  warden.g.add(b, h, cap); warden.g.position.set(warden.x, .2, warden.z); scene.add(warden.g); }
+const wLabel = label('Warden 📱', warden.x, 2.4, warden.z, '#c2410ccc', '#fff', .7);
+
+/* ============ packets (network animation) ============ */
+const packets = [];
+const pGeo = { s: new THREE.BoxGeometry(.22, .22, .22), m: new THREE.BoxGeometry(.4, .4, .4), l: new THREE.BoxGeometry(.6, .6, .6) };
+function sendPacket(pts, color, size, dur) {
+  const m = new THREE.Mesh(pGeo[size], new THREE.MeshBasicMaterial({ color })); scene.add(m);
+  const segs = []; let L = 0; for (let i = 1; i < pts.length; i++) { const d = pts[i].distanceTo(pts[i - 1]); segs.push(d); L += d; }
+  packets.push({ m, pts, segs, L, dur, t: 0 });
+}
+function stepPackets(dt) {
+  for (let i = packets.length - 1; i >= 0; i--) {
+    const p = packets[i]; p.t += dt; const f = p.t / p.dur;
+    if (f >= 1) { scene.remove(p.m); packets.splice(i, 1); continue; }
+    let d = f * p.L, k = 0; while (k < p.segs.length - 1 && d > p.segs[k]) { d -= p.segs[k]; k++; }
+    const a = p.pts[k], b = p.pts[k + 1], u = Math.min(1, d / p.segs[k]);
+    p.m.position.lerpVectors(a, b, u); p.m.position.y += Math.sin(u * Math.PI) * .8;
+  }
+}
+const camPt = i => new THREE.Vector3(CAMS[i].x, 4.3, CAMS[i].z);
+const wardenPt = () => new THREE.Vector3(warden.x, 2.2, warden.z);
+
+let net = '5G';
+const UL = { '5G': 50, '4G': 10 };      // Mbps, ASSUMED placeholders → replace with measured
+const CLIP_MB = 15, PER_CAM = 4;
+const uploadTime = () => CLIP_MB * 8 / UL[net];
+let clip = null;                        // {start, dur, done, deliveredAt}
+
+/* ============ vehicles ============ */
+const PAL = [0xf8fafc, 0x60a5fa, 0xf87171, 0xfbbf24, 0xa78bfa, 0x34d399, 0x94a3b8, 0x1f2937];
+const wheelGeo = new THREE.BoxGeometry(.5, .5, .16), wheelMat = mat(0x0b0f17), cabMat = mat(0x1e293b, { roughness: .3 });
+function carMesh(col) {
+  const g = new THREE.Group(), bodyMat = mat(col, { roughness: .5 });
+  const b = new THREE.Mesh(new THREE.BoxGeometry(2.4, .7, 1.3), bodyMat); b.position.y = .55;
+  const c = new THREE.Mesh(new THREE.BoxGeometry(1.3, .55, 1.15), cabMat); c.position.set(-.15, 1.18, 0);
+  [b, c].forEach(m => { m.castShadow = true; m.receiveShadow = true; g.add(m); });
+  for (const [x, z] of [[.75, .64], [-.75, .64], [.75, -.64], [-.75, -.64]]) { const w = new THREE.Mesh(wheelGeo, wheelMat); w.position.set(x, .25, z); g.add(w); }
+  return { g, bodyMat };
+}
+function busMesh() {
+  const g = new THREE.Group(), bodyMat = mat(0xdc2626, { roughness: .5 });
+  const b = new THREE.Mesh(new THREE.BoxGeometry(5.2, 1.9, 1.5), bodyMat); b.position.y = 1.2;
+  const top = new THREE.Mesh(new THREE.BoxGeometry(5.2, .25, 1.5), mat(0xf8fafc)); top.position.y = 2.27;
+  const win = new THREE.Mesh(new THREE.BoxGeometry(4.7, .6, 1.52), cabMat); win.position.set(.1, 1.55, 0);
+  [b, top, win].forEach(m => { m.castShadow = true; g.add(m); });
+  for (const [x, z] of [[1.7, .74], [-1.7, .74], [1.7, -.74], [-1.7, -.74]]) { const w = new THREE.Mesh(wheelGeo, wheelMat); w.position.set(x, .25, z); g.add(w); }
+  return { g, bodyMat };
+}
+let eb = [], wb = [], peds = [];
+const occ = v => !v.chg ? [v.lane] : (v.from === 1 && v.lane === 2) ? [1, 0, 2] : [v.from, v.lane];   // a bus cutting into the bay crosses lane 0
+
+function addVeh(list, o) {
+  const dir = list === eb ? 1 : -1, len = o.type === 'bus' ? 5.2 : 2.4, x = dir > 0 ? X0 : X1;
+  if (list.some(v => occ(v).includes(o.lane) && Math.abs(v.x - x) < (v.len + len) / 2 + 1.5)) return null;   // entry clear?
+  const m = o.type === 'bus' ? busMesh() : carMesh(PAL[Math.random() * PAL.length | 0]);
+  const v = Object.assign({ dir, len, x, v: 3.5, vmax: o.type === 'bus' ? 3.6 : rand(4.2, 5.4), chg: false, from: o.lane, p: 0,
+    z: ZL[o.lane], stillT: 0, stopX: null, state: 'driving', hold: false }, o, m);
+  v.g.position.set(x, 0, v.z); v.g.rotation.y = dir > 0 ? 0 : Math.PI; scene.add(v.g); list.push(v); return v;
+}
+function leader(v, list) {
+  let best = null, bg = 1e9; const oc = occ(v);
+  for (const o of list) {
+    if (o === v || !occ(o).some(l => oc.includes(l))) continue;
+    const d = (o.x - v.x) * v.dir; if (d <= 0) continue;
+    const gap = d - (o.len + v.len) / 2; if (gap < bg) { bg = gap; best = o; }
+  }
+  return [best, bg];
+}
+function safeChange(v, lane, list) {
+  for (const o of list) {
+    if (o === v || !occ(o).includes(lane)) continue;
+    const d = (o.x - v.x) * v.dir, gap = Math.abs(d) - (o.len + v.len) / 2;
+    if (d >= 0 ? gap < 1.8 : gap < 1.8 + o.v * .5) return false;
+  }
+  for (const p of peds) if (onCarriage(p) && Math.abs(p.z - ZL[lane]) < 1.2 && Math.abs(p.x - v.x) < v.len / 2 + 3) return false;
+  return true;
+}
+function startChange(v, lane) { v.from = v.lane; v.lane = lane; v.chg = true; v.p = 0; v.chgDur = Math.abs(ZL[lane] - ZL[v.from]) > 3 ? 1.9 : 1.1; }
+const onCarriage = p => !(p.delay > 0) && ((p.z < 4.6 && p.z > -4.6) || (p.x > BAY0 && p.x < BAY1 && p.z >= 4.6 && p.z < 6.85));
+
+/* ---- simple collision logic ----
+   1) car-following: target speed shrinks with the gap to the vehicle ahead (in any lane it occupies)
+   2) yield to pedestrians on the carriageway within 8 units ahead
+   3) lane changes only when the gap ahead and behind in the target lane is safe
+   4) hard guard after moving: never overlap the vehicle ahead or a pedestrian */
+function pedLimit(v) {
+  let lim = 99;
+  for (const p of peds) {
+    if (!onCarriage(p) || Math.abs(p.z - v.z) > .95) continue;   // only people inside this lane
+    const d = (p.x - v.x) * v.dir; if (d < v.len / 2 - .1 || d > 8) continue;   // only people in front of the bumper
+    lim = Math.min(lim, Math.max(0, (d - v.len / 2 - .9) * 1.8));
+  }
+  return lim;
+}
+function targetSpeed(v, list) {
+  if (v.state === 'parked' || v.hold) return 0;
+  let vt = v.vmax; const [L, gap] = leader(v, list);
+  if (L) vt = Math.min(vt, Math.max(0, (gap - 1.0) * 1.7));
+  if (v.dir > 0 && !v.chg) for (const m of list) {                          // courtesy: open a gap behind a waiting merger
+    if (m === v || !m.wantMerge || m.chg || m.mergeTo !== v.lane) continue;
+    const d = m.x - v.x, side = (m.len + v.len) / 2;
+    if (d > side + 2.6 && d < side + 10) vt = Math.min(vt, Math.max(0, (d - side - 2.3) * .8));   // stop 2.3 behind; if already closer, carry on
+  }
+  if (v.stopX != null) vt = Math.min(vt, Math.max(0, (v.stopX - v.x) * v.dir * 1.5));
+  return Math.min(vt, pedLimit(v));
+}
+function integrate(list, dt) {
+  for (const v of list) {
+    const dv = targetSpeed(v, list) - v.v;
+    v.v += clamp(dv, -9 * dt, 3 * dt); if (v.v < .02) v.v = 0;
+    v.x += v.v * v.dir * dt; v.stillT = v.v < .15 ? v.stillT + dt : 0;
+    let yaw = 0;
+    if (v.chg) {
+      v.p += dt / (v.chgDur || 1.1); const k = Math.min(1, v.p), s = k * k * (3 - 2 * k);
+      v.z = ZL[v.from] + (ZL[v.lane] - ZL[v.from]) * s;
+      yaw = -(ZL[v.lane] - ZL[v.from]) * .09 * Math.sin(Math.PI * k);
+      if (v.p >= 1) { v.chg = false; v.from = v.lane; v.z = ZL[v.lane]; }
+    }
+    v.g.rotation.y = (v.dir > 0 ? 0 : Math.PI) + yaw;
+  }
+  const sorted = [...list].sort((a, b) => b.x * b.dir - a.x * a.dir);
+  for (const v of sorted) {
+    const [L, gap] = leader(v, list);
+    if (L && gap < .3) { v.x -= (.3 - gap) * v.dir; v.v = Math.min(v.v, L.v); }
+    for (const p of peds) {
+      if (!onCarriage(p)) continue;
+      if (Math.abs(p.z - v.z) < .95 && Math.abs(p.x - v.x) < v.len / 2 + .3 && (p.x - v.x) * v.dir > 0) { v.x -= v.v * v.dir * dt; v.v = 0; break; }
+      if (v.chg && Math.abs(p.z - v.z) < 1.1 && Math.abs(p.x - v.x) < v.len / 2 + .3) { v.p = Math.max(0, v.p - dt / 1.1); break; }   // pause a lane change next to a person
+    }
+    v.g.position.set(v.x, 0, v.z);
+  }
+}
+
+/* ============ pedestrians ============ */
+const pedCol = { pax: 0x2563eb, walk: 0x64748b, bus: 0x16a34a, busroad: 0x16a34a, zebra: 0x9333ea };
+function addPed(o) {
+  const g = new THREE.Group();
+  const b = new THREE.Mesh(new THREE.BoxGeometry(.38, .75, .38), mat(pedCol[o.kind])); b.position.y = .5; b.castShadow = true;
+  const h = new THREE.Mesh(new THREE.BoxGeometry(.3, .3, .3), mat(0xfde68a)); h.position.y = 1.03; h.castShadow = true;
+  g.add(b, h);
+  const p = Object.assign({ speed: rand(1.2, 1.6), wait: 0, delay: 0 }, o, { g });
+  g.position.set(p.x, .2, p.z); g.visible = !(p.delay > 0); scene.add(g); peds.push(p); return p;
+}
+function blockedAt(p, nx, nz) {
+  // a pedestrian only waits before ENTERING a lane; once inside a lane they keep walking and cars wait for them
+  for (const v of eb.concat(wb)) {
+    if (v === p.bus || Math.abs(p.z - v.z) < .95) continue;
+    const dx = (nx - v.x) * v.dir;
+    if (Math.abs(nz - v.z) < .95 && dx > -(v.len / 2 + .35) && dx < v.len / 2 + .35 + v.v * .9) return true;
+  }
+  return false;
+}
+function stepPeds(dt) {
+  for (let i = peds.length - 1; i >= 0; i--) {
+    const p = peds[i];
+    if (p.delay > 0) { p.delay -= dt; if (p.delay <= 0) p.g.visible = true; else continue; }
+    const dx = p.tx - p.x, dz = p.tz - p.z, d = Math.hypot(dx, dz);
+    if (d < .15) { arrive(p); scene.remove(p.g); peds.splice(i, 1); continue; }
+    const sx = dx / d * p.speed * dt, sz = dz / d * p.speed * dt;
+    const onSidewalk = p.z > 4.7 && p.z + sz > 4.7 && !(p.x > BAY0 && p.x < BAY1 && p.z < 6.9);
+    if (onSidewalk || !blockedAt(p, p.x + sx, p.z + sz)) { p.x += sx; p.z += sz; p.wait = 0; }
+    else { p.wait += dt; if (p.wait > 1.2 && p.kind === 'busroad' && (p.steps = (p.steps || 0) + 1) <= 3) { p.tx += 1.6; p.wait = 0; } }
+    p.g.position.set(p.x, .2 + Math.abs(Math.sin(t * 10 + i)) * .06, p.z);
+  }
+}
+function arrive(p) {
+  if (p.kind === 'pax' && p.car && p.car.state === 'parked') { p.car.boarded = true; p.car.leaveAt = p.car.parkedT + 1.0; }
+}
+
+/* ============ trains & demand ============ */
+const PERIOD = 42; let nextArr = 26, lastArr = -99, arrivalCount = 0, waveLong = 0, lastWaveLong = 0, waveLogged = true;
+let decoyUntil = -1, decoyQueue = 0, decoyT = 0, decoyMaxStop = 0, decoyMaxDwell = 0, decoyLogged = true;
+let redirect = false, staleUntil = -1;
+const timers = { wave: 0, bg: 0, thru: 0, wb: 0, bus: 14, zebra: 2 };
+
+function spawnPickup() {
+  if (signOn() && Math.random() < .4) { addVeh(eb, { type: 'car', lane: 0, intent: 'through', homeKerb: true }); return; } // complies with sign
+  const gateB = redirect && Math.random() < .7, near = Math.random() < .1;
+  const stopX = gateB ? rand(23, 28) : near ? rand(-3, 1.5) : clamp(-10 + rand(-4, 4), -14, -6);
+  const waitFor = (nextArr - t) < 26 ? arrivalCount + 1 : ((t - lastArr) < 8 ? arrivalCount : arrivalCount + 1);
+  addVeh(eb, { type: 'car', lane: 0, intent: 'pickup', stopX, gateB, zone0: gateB ? 21.5 : ZONE0, waitFor });
+}
+function spawnDropoff() { return addVeh(eb, { type: 'car', lane: 0, intent: 'dropoff', stopX: clamp(-10 + rand(-4, 4), -14, -6), zone0: ZONE0, leaveAfter: rand(2, 5) }); }
+
+function demand(dt) {
+  if (t >= nextArr) {
+    arrivalCount++; lastArr = nextArr; nextArr += PERIOD; waveLogged = false;
+    log(`🚆 Train arrived. Passengers heading to the kerb.`);
+    for (const v of eb) if (v.intent === 'pickup' && v.waitFor === arrivalCount && !v.paxAt) v.paxAt = t + rand(3, 10);
+  }
+  if (!waveLogged && t - lastArr > 12) { waveLogged = true; lastWaveLong = waveLong; waveLong = 0; }
+  // train animation
+  const tr = (t > nextArr - 4) ? t - nextArr : t - lastArr;
+  let tx = -90;
+  if (tr >= -4 && tr < 0) tx = -5 - Math.pow(-tr / 4, 2) * 55; else if (tr >= 0 && tr < 6) tx = -5; else if (tr >= 6 && tr < 10) tx = -5 + Math.pow((tr - 6) / 4, 2) * 70;
+  train.position.x = tx - 7.8;
+
+  const decoy = t < decoyUntil;
+  const inWave = (nextArr - t) < 26 || (t - lastArr) < 8;
+  timers.wave += dt; if (!decoy && inWave && timers.wave > 2.3) { timers.wave = 0; if (Math.random() < .85) spawnPickup(); }
+  timers.bg += dt; if (!decoy && timers.bg > 6) { timers.bg = 0; Math.random() < .75 ? spawnDropoff() : spawnPickup(); }
+  if (decoyQueue > 0) { decoyT += dt; if (decoyT > .8) { decoyT = 0; { const d = spawnDropoff(); if (d) { d.decoy = true; decoyQueue--; } } } }
+  timers.thru += dt; if (timers.thru > 2.1) { timers.thru = 0; const ln = Math.random() < .6 ? 1 : 0; addVeh(eb, { type: 'car', lane: ln, intent: 'through', homeKerb: ln === 0 }); }
+  timers.wb += dt; if (timers.wb > 1.6) { timers.wb = 0; addVeh(wb, { type: 'car', lane: Math.random() < .5 ? 'w0' : 'w1', intent: 'through' }); }
+  timers.bus += dt; if (timers.bus > 24) { if (addVeh(eb, { type: 'bus', lane: 1, intent: 'bus', phase: 'approach' })) timers.bus = 0; }
+  timers.zebra += dt;
+  if (timers.zebra > 5) {
+    timers.zebra = 0; const up = Math.random() < .5;
+    addPed({ kind: 'zebra', x: ZEBRA + rand(-.6, .6), z: up ? 7.4 : -6.8, tx: ZEBRA + rand(-.6, .6), tz: up ? -6.8 : 7.4 });
+  }
+}
+
+/* ============ driver behaviour ============ */
+function leave(v) { v.state = 'leaving'; v.stopX = null; }
+function kerbLogic(v, L, gap, dt) {
+  if (v.state === 'driving' && v.stopX != null) {
+    if (L && L.state === 'parked' && gap < 6 && (L.x - v.x) * v.dir > 0 && L.x < v.stopX + 3) {
+      const cand = L.x - (L.len + v.len) / 2 - .5;
+      if (cand >= v.zone0) v.stopX = Math.min(v.stopX, cand); else { v.intent = 'through'; v.stopX = null; return; }
+    }
+    if (v.intent === 'pickup' && !v.injected && v.x < v.zone0 && v.stillT > 2) { v.intent = 'through'; v.stopX = null; return; }   // kerb full: drive on
+    if (v.stopX < v.x - .3) v.stopX = v.x + v.v * v.v / 12 + .2;
+    const queuedInZone = v.v < .12 && v.stillT > .6 && v.x >= v.zone0 - .5 && L && L.state === 'parked' && gap < 2;
+    if ((Math.abs(v.stopX - v.x) < .3 && v.v < .12) || queuedInZone) {
+      v.stopX = v.x;
+      v.state = 'parked'; v.parkedT = 0; v.v = 0;
+      if (v.intent === 'pickup' && arrivalCount >= v.waitFor && !v.paxAt) v.paxAt = t + rand(1.5, 4);
+      if (v.intent === 'dropoff') addPed({ kind: 'walk', x: v.x, z: 5.0, tx: DOOR_A.x + rand(-1, 1), tz: DOOR_A.z });
+    }
+  } else if (v.state === 'parked') {
+    v.parkedT += dt;
+    if (v.intent === 'pickup') {
+      if (!v.paxSpawned && v.paxAt && t >= v.paxAt) {
+        v.paxSpawned = true; const door = v.gateB ? DOOR_B : DOOR_A;
+        addPed({ kind: 'pax', x: door.x + rand(-1, 1), z: door.z, tx: v.x + rand(-.6, .6), tz: 5.0, car: v });
+      }
+      if (v.boarded && v.parkedT > v.leaveAt) leave(v);
+    } else if (v.intent === 'dropoff' && v.parkedT > v.leaveAfter) leave(v);
+    if (v.moveAlong) leave(v);
+  }
+}
+function busLogic(v, L, gap, dt) {
+  switch (v.phase) {
+    case 'approach':
+      if (v.x > -16) {
+        const parkedNear = (a, b) => eb.some(o => o !== v && o.state === 'parked' && !o.gateB && o.x > a && o.x < b);
+        const bayBusy = eb.some(o => o !== v && o.intent === 'bus' && occ(o).includes(2));
+        const mouthBlocked = parkedNear(-4, BAY0 + 2);                 // waiting cars right at the bay entrance
+        v.wantMerge = !mouthBlocked && !bayBusy; v.mergeTo = 0;          // ask kerb-lane traffic for a gap
+        if (v.wantMerge && v.x > -3 && v.x < 3 && !parkedNear(v.x - 5.6, v.x + 6) && safeChange(v, 0, eb)) {
+          v.wantMerge = false; startChange(v, 2); v.phase = 'toBay'; v.stopX = 9.5;
+        } else if (v.x >= 3 || (v.x > -4 && !v.wantMerge)) {
+          v.wantMerge = false; v.phase = 'inlane'; v.stopX = Math.max(7, v.x + 1);
+          log(mouthBlocked ? '🚌 Bus bay entrance blocked by waiting cars. Bus is stopping in the traffic lane.' : bayBusy ? '🚌 Bay occupied by another bus. Stopping in the traffic lane.' : '🚌 Bus could not merge into the bay in time. Stopping in the traffic lane.');
+        }
+      } break;
+    case 'toKerb':
+      if (!v.chg && v.x > BAY0 - .5) {
+        if (!eb.some(o => o !== v && o.intent === 'bus' && occ(o).includes(2))) { startChange(v, 2); v.phase = 'toBay'; v.stopX = 9.5; }
+        else { v.phase = 'go'; }
+      } else if (L && gap < 3 && L.v < .2 && L.state === 'parked') { v.phase = 'stuck'; v.stopT = 0; v.paxOut = false; log('🚌 Bus is stuck behind a waiting car before the bay.'); }
+      break;
+    case 'toBay':
+      if (!v.chg && Math.abs(v.x - v.stopX) < .3 && v.v < .1) {
+        v.phase = 'bayStop'; v.stopT = 0;
+        const n = 3 + (Math.random() * 3 | 0); for (let i = 0; i < n; i++) { const x = v.x - 1.8 + i * .9; addPed({ kind: 'bus', x, z: 6.85, tx: x + rand(-1, 1), tz: 8.8, delay: i * .35 }); }
+      } break;
+    case 'bayStop': v.stopT += dt; v.hold = true; if (v.stopT > 4) { v.hold = false; v.stopX = BAY1 - 2.8; v.phase = 'exit'; } break;
+    case 'exit': v.wantMerge = true; v.mergeTo = 0; if (!v.chg && safeChange(v, 0, eb)) { v.wantMerge = false; startChange(v, 0); v.stopX = null; v.phase = 'go'; } break;
+    case 'inlane':
+      if (Math.abs(v.x - v.stopX) < .3 && v.v < .1) {
+        v.phase = 'inlaneStop'; v.stopT = 0;
+        const n = 3 + (Math.random() * 3 | 0);
+        for (let i = 0; i < n; i++) { const x = v.x - 1.8 + i * .9; addPed({ kind: 'busroad', bus: v, x, z: 2.6, tx: x + rand(-.4, .4), tz: 7.8, delay: i * .4 }); }
+        log(`⚠️ ${n} bus passengers stepping out onto the carriageway.`);
+      } break;
+    case 'inlaneStop':
+      v.stopT += dt; v.hold = true;
+      if (v.stopT > 5 && !peds.some(p => p.bus === v && onCarriage(p))) { v.hold = false; v.stopX = null; v.phase = 'go'; }
+      break;
+    case 'stuck':
+      v.stopT += dt; v.hold = true;
+      if (!v.paxOut) { v.paxOut = true; for (let i = 0; i < 3; i++) { const x = v.x - 1 + i * .9; addPed({ kind: 'busroad', bus: v, x, z: 4.45, tx: x, tz: 7.6, delay: i * .4 }); } }
+      if (v.stopT > 5 && safeChange(v, 1, eb)) { v.hold = false; startChange(v, 1); v.phase = 'go'; }
+      break;
+  }
+}
+function decide(dt) {
+  for (const v of eb) {
+    if (v.chg) { v.wantMerge = false; continue; }
+    const [L, gap] = leader(v, eb);
+    if (v.intent === 'bus') { busLogic(v, L, gap, dt); continue; }
+    if (v.intent === 'pickup' || v.intent === 'dropoff') kerbLogic(v, L, gap, dt);
+    if (v.state === 'parked' || v.stopX != null) continue;
+    const wants = v.lane === 0 && L && gap < 7 && L.v < .3 && (L.state === 'parked' || L.intent === 'bus' || L.stillT > 1.5);
+    v.wantMerge = wants && v.stillT > 1; v.mergeTo = 1;
+    if (wants && safeChange(v, 1, eb)) { v.wantMerge = false; startChange(v, 1); }
+    else if (v.lane === 1 && L && gap < 7 && L.intent === 'bus' && L.v < .3 && L.hold) { v.wantMerge = v.stillT > 1; v.mergeTo = 0; if (safeChange(v, 0, eb)) { v.wantMerge = false; startChange(v, 0); } }
+    else if (v.lane === 1 && v.homeKerb && v.x > 15 && v.x < 28 && safeChange(v, 0, eb)) startChange(v, 0);
+  }
+}
+function cull() {
+  eb = eb.filter(v => { if (v.x > X1 + 2) { scene.remove(v.g); return false; } return true; });
+  wb = wb.filter(v => { if (v.x < X0 - 2) { scene.remove(v.g); return false; } return true; });
+}
+
+/* ============ incident engine (demo logic; the real engine runs in Python) ============ */
+let inc = null, incN = 0, clearT = 0;
+const signOn = () => !!(inc && inc.confirmed);
+function openIncident(longW, busBlk, onRoad, bayMouth) {
+  inc = { id: ++incN, t0: t, clk: clock(), confirmed: false, confirmT: null, tl: [] };
+  const why = busBlk ? 'bus forced into the traffic lane' : onRoad ? 'passengers on the carriageway' : bayMouth ? 'bus-bay access obstructed' : `${longW.length} long waiters`;
+  tl(`Raised: kerb lane lost + ${why}`);
+  log(`🔴 Incident #${inc.id}: kerb lane lost and ${why}. Alert sent to the warden. Advisory sign held until a human confirms.`);
+  sendPacket([EDGE, CELL, wardenPt()], 0x22c55e, 'm', .6);                // text alert (tiny; 4G is fine)
+  clip = { start: t, dur: uploadTime(), done: false, net };                // evidence clip upload (where 5G matters)
+  tl(`Evidence clip upload started (${net}, modelled ${clip.dur.toFixed(1)} s)`);
+}
+function tl(m) { if (inc) inc.tl.unshift(`${clock()} · ${m}`); }
+function closeIncident(reason) {
+  log(`✅ Incident #${inc.id} closed (${reason}). Open for ${((t - inc.t0) * TS / 60).toFixed(1)} min of traffic time.`);
+  history.push({ id: inc.id, outcome: reason, dur: (t - inc.t0) * TS / 60 });
+  inc = null; clearT = 0; clip = null;
+  if (warden.state === 'onsite') { warden.state = 'return'; warden.tx = -25; warden.tz = 7.2; }
+}
+function engine(dt) {
+  const parkedZone = eb.filter(v => v.state === 'parked' && !v.gateB);
+  const longW = parkedZone.filter(v => v.parkedT * TS >= LONG_S);
+  for (const v of longW) if (!v.flagged) { v.flagged = true; waveLong++; }
+  const kerbLost = longW.length > 0;
+  const busBlk = eb.some(v => v.intent === 'bus' && ['inlane', 'inlaneStop', 'stuck'].includes(v.phase));
+  const onRoad = peds.filter(p => p.kind === 'busroad' && onCarriage(p)).length;
+
+  const bayMouth = longW.some(v => v.x > -6);                       // waiting car obstructs bus-bay access (critical access)
+  const score = verScore(verFeatures({ parkedZone, longW, kerbLost, busBlk, onRoad }));
+  if (score != null) {
+    // learned gate: score >= theta for 3 consecutive ticks
+    if (!inc && score >= VERIFIER.theta) {
+      verStreak++;
+      if (verStreak >= 3) { verStreak = 0; openIncident(longW, busBlk, onRoad, bayMouth); }
+    } else if (!inc) verStreak = 0;
+  } else if (!inc && kerbLost && (busBlk || onRoad > 0 || bayMouth || longW.length >= 3))
+    openIncident(longW, busBlk, onRoad, bayMouth);   // legacy rule when no weights
+  if (inc) {
+    if (!kerbLost && !busBlk && onRoad === 0) { clearT += dt; if (clearT > 3) closeIncident(inc.confirmed ? 'cleared after response' : 'cleared on its own, unverified'); }
+    else clearT = 0;
+  }
+  // decoy evaluation
+  if (t < decoyUntil + 20) { const dz = parkedZone.filter(v => v.decoy); decoyMaxStop = Math.max(decoyMaxStop, dz.length); decoyMaxDwell = Math.max(decoyMaxDwell, ...dz.map(v => v.parkedT * TS), 0); }
+  else if (!decoyLogged) { decoyLogged = true; log(`🧪 Drop-off rush decoy: up to ${decoyMaxStop} cars at the kerb, longest stop ${decoyMaxDwell | 0} s, under the ${LONG_S | 0} s limit. No alert raised ✓`); }
+
+  // clip upload progress + packets
+  if (clip && !clip.done) {
+    const f = (t - clip.start) / clip.dur;
+    if (Math.random() < dt * 6) sendPacket([camPt(0), CELL, EDGE], 0xf97316, 'l', .8);
+    if (f >= 1) { clip.done = true; clip.deliveredAt = t; sendPacket([EDGE, CELL, wardenPt()], 0xf97316, 'l', .7); tl(`Evidence clip delivered to warden phone (+${(t - clip.start).toFixed(1)} s)`); log(`📹 Evidence clip reached the warden's phone after ${(t - clip.start).toFixed(1)} s on ${clip.net} (modelled).`); }
+  }
+
+  // state + visuals
+  let state = 'NORMAL';
+  if (parkedZone.length && !kerbLost) state = 'NORMAL · drop-offs';
+  if (busBlk && !kerbLost) state = 'WATCH · bus in lane (short stops)';
+  if (kerbLost) state = 'WATCH · kerb lane lost';
+  if (inc) state = !inc.confirmed ? 'UNVERIFIED · AWAIT WARDEN' : (busBlk || onRoad > 0) ? 'CRITICAL' : 'VERIFIED · HIGH';
+  const col = { 'NORMAL': '#16a34a', 'NORMAL · drop-offs': '#16a34a', 'WATCH · kerb lane lost': '#ca8a04', 'WATCH · bus in lane (short stops)': '#a16207', 'UNVERIFIED · AWAIT WARDEN': '#7c3aed', 'VERIFIED · HIGH': '#ea580c', 'CRITICAL': '#dc2626' };
+  $('status').textContent = state; $('status').style.background = col[state];
+
+  const blink = (Math.sin(t * 8) + 1) / 2;
+  kerbHL.material.opacity = kerbLost ? .2 + blink * .3 : 0;
+  const rb = eb.find(v => v.intent === 'bus' && ['inlaneStop', 'stuck'].includes(v.phase));
+  roadHL.material.opacity = (rb && onRoad > 0) ? .25 + blink * .35 : 0; if (rb) roadHL.position.x = rb.x;
+  zebraHL.material.opacity = Math.max(0, zebraHL.material.opacity - dt * .3);
+  for (const v of eb) if (v.state === 'parked' || v.flagged) {
+    const lw = v.state === 'parked' && v.parkedT * TS >= LONG_S && !v.gateB;
+    v.bodyMat.emissive.set(lw ? 0xf59e0b : 0x000000); v.bodyMat.emissiveIntensity = lw ? .2 + blink * .6 : 0;
+  }
+  const on = signOn();
+  drawSign(on ? (redirect ? 'NO WAITING|PICK-UP: GATE B' : 'NO WAITING|KEEP BUS BAY CLEAR') : '');
+  signBack.material.emissive.set(on ? 0xf59e0b : 0x000000); signBack.material.emissiveIntensity = on ? .5 + blink * .5 : 0;
+  cellLed.material.emissiveIntensity = .6 + blink * 1.2;
+
+  return { parkedZone, longW, kerbLost, busBlk, onRoad, rb, score };
+}
+
+/* ============ learned verifier + persistence ============ */
+const VERIFIER = {"features":["dwell","nLong","queue","busBlk","onRoad","bayMouth"],"mean":[59.9498,0.5929,0.5347,0.1381,0.2108,0.1171],"std":[81.583,0.9574,1.0535,0.345,0.8296,0.3216],"weights":[3.213753,0.082204,-0.119876,-0.320009,0.059979,0.826115],"bias":-4.344191,"theta":0.8,"confusion":{"tp":25,"fp":1,"tn":271,"fn":13},"f1":0.781,"n_train":1238,"n_test":310};   // trained on 3-cycle LAB dataset (2026-12-08)
+let verStreak = 0;
+function verFeatures(S) {
+  const dwell = Math.max(0, ...S.parkedZone.map(v => v.parkedT * TS));
+  const nLong = S.parkedZone.filter(v => v.parkedT * TS >= 60).length;
+  const queue = eb.filter(v => v.state !== 'parked' && v.stillT > 2 && v.x > -25 && v.x < 15).length;
+  const bayMouth = S.parkedZone.some(v => v.x > -6 && v.parkedT * TS >= 60) ? 1 : 0;
+  return [dwell, nLong, queue, S.busBlk ? 1 : 0, S.onRoad, bayMouth];
+}
+function verScore(x) {
+  if (!VERIFIER) return null;
+  const z = x.map((v, i) => (v - VERIFIER.mean[i]) / VERIFIER.std[i]);
+  const s = z.reduce((a, v, i) => a + v * VERIFIER.weights[i], VERIFIER.bias);
+  return 1 / (1 + Math.exp(-s));
+}
+try { const s = parseFloat(localStorage.getItem('kerb_long_s')); if (s >= 60 && s <= 300) LONG_S = s; } catch { }
+function persistLongS() { try { localStorage.setItem('kerb_long_s', LONG_S); } catch { } }
+const history = [];
+
+/* ============ warden ============ */
+function stepWarden(dt, s) {
+  const dx = warden.tx - warden.x, dz = warden.tz - warden.z, d = Math.hypot(dx, dz);
+  if (d > .1) { const sp = 2.4 * dt; warden.x += dx / d * Math.min(sp, d); warden.z += dz / d * Math.min(sp, d); }
+  else if (warden.state === 'going') { warden.state = 'onsite'; warden.actT = 0; log('🦺 Warden on site at the Gate A kerb.'); if (inc) tl('Warden on site'); }
+  else if (warden.state === 'return') warden.state = 'idle';
+  if (warden.state === 'onsite') {
+    warden.actT += dt;
+    const target = s.parkedZone.filter(v => v.parkedT * TS >= 60 && !v.moveAlong).sort((a, b) => Math.abs(a.x - warden.x) - Math.abs(b.x - warden.x))[0];
+    if (target && warden.actT > 1.5) { warden.actT = 0; target.moveAlong = true; warden.tx = target.x; warden.tz = 5.15; log(`🦺 Warden moved on a car that had waited ${(target.parkedT * TS) | 0} s.`); if (inc) tl('Warden moved a waiting car along'); }
+    if (!inc && !target && warden.actT > 6) { warden.state = 'return'; warden.tx = -25; warden.tz = 7.2; }
+  }
+  warden.g.position.set(warden.x, .2, warden.z); wLabel.position.set(warden.x, 2.4, warden.z);
+}
+
+/* ============ HUD ============ */
+let hudT = 0;
+function hud(s) {
+  $('clk').textContent = clock();
+  $('trn').textContent = `${((nextArr - t) * TS) | 0} s`;
+  const tta = nextArr - t;
+  $('fc').textContent = tta > 26 ? `surge in ~${((tta - 26) * TS) | 0} s${lastWaveLong >= 2 ? ' · pre-position warden' : ''}` : 'surge now';
+  $('pz').textContent = s.parkedZone.length;
+  $('lw').textContent = s.longW.length; $('th').textContent = LONG_S | 0;
+  $('kl').textContent = s.kerbLost ? 'LOST (blocked)' : 'open';
+  $('ms').textContent = s.score != null ? s.score.toFixed(2) + (s.score >= VERIFIER.theta ? ' ≥ θ' : '') : '-';
+  $('bs').textContent = s.busBlk ? 'stopped in traffic lane' : eb.some(v => v.phase === 'bayStop') ? 'in bay ✓' : '-';
+  $('pr').textContent = s.onRoad;
+  $('sg').textContent = signOn() ? 'ON (human-confirmed)' : inc ? 'HELD (awaiting confirm)' : 'OFF';
+  $('bConf').disabled = !(inc && !inc.confirmed); $('bFA').disabled = !(inc && !inc.confirmed);
+  $('bDisp').disabled = warden.state === 'going' || warden.state === 'onsite';
+  $('bTow').disabled = $('bBarr').disabled = $('bOps').disabled = !inc;
+  $('bReop').disabled = !(inc && inc.confirmed);
+  $('hist').innerHTML = history.length ? history.slice(-4).map(h => `#${h.id} ${h.outcome} · ${h.dur.toFixed(1)} min`).join('<br>') : 'none';
+  // network
+  $('clipT').textContent = `${uploadTime().toFixed(1)} s`;
+  $('camN').textContent = Math.floor(UL[net] / PER_CAM);
+  if (clip) {
+    const f = clamp((t - clip.start) / clip.dur, 0, 1);
+    $('clipBar').style.width = (f * 100).toFixed(0) + '%';
+    $('clipS').innerHTML = clip.done ? `delivered in ${(clip.deliveredAt - clip.start).toFixed(1)} s (${clip.net}, modelled)` : `uploading ${(f * 100) | 0}% over ${clip.net}…`;
+  } else { $('clipBar').style.width = '0%'; $('clipS').textContent = 'none'; }
+  // incident card
+  if (!inc) { $('cardBody').innerHTML = '<span class="muted">No open incident.</span>'; return; }
+  const longest = Math.max(0, ...s.longW.map(v => v.parkedT * TS));
+  const xs = s.longW.map(v => v.x); const span = xs.length ? `x ${Math.min(...xs).toFixed(0)} to ${Math.max(...xs).toFixed(0)}` : '-';
+  const ev = clip ? (clip.done ? '✅ clip received' : `⏳ clip ${(clamp((t - clip.start) / clip.dur, 0, 1) * 100) | 0}%`) : '-';
+  const stale = t < staleUntil ? '<br>Crowd report: <span class="tag" style="background:#7f1d1d">STALE 9 m 12 s · conflicts with camera</span>' : '';
+  $('cardBody').innerHTML = `
+    <div><b>#${inc.id}</b> <span class="tag" style="background:${$('status').style.background}">${$('status').textContent}</span> · raised ${inc.clk}</div>
+    <div style="margin-top:4px"><b>Where:</b> Gate A kerb, eastbound kerb lane (${span})</div>
+    <div><b>Cause:</b> ${s.longW.length} car(s) waiting ≥ ${LONG_S | 0} s in the no-waiting zone (longest ${longest | 0} s)</div>
+    <div><b>Safety impact:</b> ${s.busBlk ? 'bus stopped in the traffic lane · ' : ''}${s.onRoad} passenger(s) on the carriageway${s.longW.length >= 3 ? ' · kerb lane lost' : ''}</div>
+    <div><b>Evidence:</b> live telemetry · snapshot · ${ev}</div>
+    <div><b>Input age:</b> CAM 1 ${(net === '5G' ? rand(.2, .4) : rand(.4, .9)).toFixed(1)} s · CAM 2 ${(net === '5G' ? rand(.2, .4) : rand(.4, .9)).toFixed(1)} s <span class="muted">(modelled)</span>${stale}</div>
+    <div><b>Suggested:</b> ${warden.state === 'onsite' ? 'warden on site, moving cars along' : 'dispatch warden to Gate A kerb'} · check the Gate B crossing before redirecting</div>
+    ${inc.confirmT != null ? `<div><b>Time to verify:</b> ${(inc.confirmT - inc.t0).toFixed(1)} s (real) ${inc.noClip ? '· confirmed on telemetry only' : '· with video'}</div>` : ''}
+    <div class="tl">${inc.tl.join('<br>')}</div>`;
+}
+
+/* ============ buttons ============ */
+$('bConf').onclick = () => {
+  if (!inc || inc.confirmed) return;
+  inc.confirmed = true; inc.confirmT = t; inc.noClip = !(clip && clip.done);
+  LONG_S = Math.max(60, LONG_S * .95); persistLongS();
+  tl(`Warden confirmed${inc.noClip ? ' (before the clip arrived)' : ' after watching the clip'} · advisory sign ON`);
+  log(`🟠 Warden confirmed incident #${inc.id}. Sign is now ON. Long-wait limit tuned to ${LONG_S | 0} s.`);
+  sendPacket([wardenPt(), CELL, EDGE], 0x22c55e, 's', .5);
+};
+$('bFA').onclick = () => {
+  if (!inc) return; LONG_S = Math.min(300, LONG_S * 1.10); persistLongS();
+  log(`↩️ Warden marked it a false alarm. Long-wait limit raised to ${LONG_S | 0} s (stricter).`); closeIncident('false alarm');
+};
+$('bDisp').onclick = () => {
+  const lw = eb.filter(v => v.state === 'parked' && !v.gateB).sort((a, b) => b.parkedT - a.parkedT)[0];
+  warden.tx = lw ? lw.x : -8; warden.tz = 5.15; warden.state = 'going';
+  log('🦺 Warden dispatched to the Gate A kerb.'); if (inc) tl('Warden dispatched');
+  sendPacket([EDGE, CELL, wardenPt()], 0x22c55e, 'm', .6);
+};
+$('bRed').onclick = () => {
+  if (redirect) { redirect = false; log('Redirect to Gate B turned off.'); $('bRed').textContent = 'Redirect pick-ups → Gate B'; return; }
+  const onZebra = peds.filter(p => p.kind === 'zebra' && onCarriage(p)).length;
+  const qB = eb.filter(v => v.x > 12 && v.x < 24 && v.v < .3).length;
+  if (onZebra >= 3 || qB >= 3) { zebraHL.material.opacity = .7; log(`⛔ Reroute not advised: Gate B crossing busy (${onZebra} people crossing, ${qB} cars queued). Pushing pick-ups there would move the risk onto the crossing.`); if (inc) tl('Reroute check failed: Gate B crossing at risk'); return; }
+  redirect = true; $('bRed').textContent = 'Stop redirect'; log(`↪️ Reroute check passed (${onZebra} people crossing, ${qB} queued). New pick-ups are directed to Gate B.`); if (inc) tl('Pick-ups redirected to Gate B (check passed)');
+};
+function injectWaiters() {
+  let n = 0;
+  for (const x of [1.2, -1.8, -4.8]) {
+    const here = eb.find(o => occ(o).includes(0) && Math.abs(o.x - x) < 2.6);
+    if (here && here.state !== 'parked') continue;                    // a moving car is there: skip this slot
+    let v = here;
+    if (!v) { const m = carMesh(PAL[Math.random() * PAL.length | 0]); v = Object.assign({ dir: 1, len: 2.4, x, v: 0, vmax: 4.8, chg: false, from: 0, lane: 0, p: 0, z: ZL[0], stillT: 0, type: 'car', intent: 'pickup', state: 'parked', parkedT: 0, stopX: x, zone0: ZONE0, hold: false }, m); v.g.position.set(x, 0, v.z); scene.add(v.g); eb.push(v); }
+    Object.assign(v, { intent: 'pickup', injected: true, waitFor: arrivalCount + 2, paxAt: null, paxSpawned: false, boarded: false, gateB: false });
+    n++;
+  }
+  log(n ? `🎯 Injected (judge): ${n} pick-up car${n > 1 ? 's' : ''} waiting at the bus-bay mouth for a later train.` : '🎯 Bay mouth busy with moving traffic. Try again in a moment.');
+}
+$('bInj').onclick = injectWaiters;
+/* ============ coordinator actions ============ */
+$('bTow').onclick = () => {
+  if (!inc) return;
+  const lw = eb.filter(v => v.state === 'parked' && !v.gateB).sort((a, b) => b.parkedT - a.parkedT)[0];
+  if (lw) { lw.moveAlong = true; tl(`Tow requested · longest waiter (${(lw.parkedT * TS) | 0} s) moved along`); log(`🚛 Tow requested: longest waiter moved along.`); }
+  else { tl('Tow requested · nothing parked'); log('🚛 Tow requested, nothing to tow.'); }
+};
+$('bBarr').onclick = () => { if (!inc) return; tl('Gate A barrier closed to new entries'); log('🚧 Coordinator closed the Gate A barrier to new entries.'); };
+$('bOps').onclick = () => { if (!inc) return; tl('Ops desk notified (escalated)'); log('📞 Ops desk notified of the incident.'); };
+$('bReop').onclick = () => {
+  if (!inc || !inc.confirmed) return;
+  const n = eb.filter(v => v.state === 'parked' && !v.gateB);
+  n.forEach(v => v.moveAlong = true);
+  tl(`Lane ordered reopened · ${n.length} parked car(s) instructed to leave`);
+  log(`🟢 Reopen order issued for ${n.length} car(s).`);
+};
+$('bDec').onclick = () => { decoyUntil = t + 16; decoyQueue = 7; decoyMaxStop = 0; decoyMaxDwell = 0; decoyLogged = false; log('🧪 Decoy: a rush of 7 quick drop-offs (normal behaviour).'); };
+$('bStale').onclick = () => { staleUntil = t + 20; log('🧪 Decoy: crowd report "car blocking bay", 9 min 12 s old. Live camera shows the bay clear. Marked STALE and conflicting, not escalated ✓'); };
+function setNet(m) { net = m; $('m5').className = m === '5G' ? 'b-blue on' : 'b-gray'; $('m4').className = m === '4G' ? 'b-blue on' : 'b-gray'; log(`📶 Site uplink set to ${m} (assumed ${UL[m]} Mbps).`); }
+$('m5').onclick = () => setNet('5G'); $('m4').onclick = () => setNet('4G');
+
+/* ============ loop ============ */
+let metaT = 0, prev = performance.now(); let S = null;
+log('Baseline: normal flow at the Gate A kerb. CAM 1 and CAM 2 are streaming events over 5G.');
+if (VERIFIER) { const c = VERIFIER.confusion; $('cm').innerHTML = `logistic gate · θ=${VERIFIER.theta} · F1=${VERIFIER.f1} (test n=${VERIFIER.n_test})<br>tp ${c.tp} · fp ${c.fp} · tn ${c.tn} · fn ${c.fn}`; }
+
+const params = new URLSearchParams(location.search);
+let autoDone = false;
+if (params.has('cam')) { fullCam = true; document.body.classList.add('fullcam'); $('bCam').textContent = 'Back to 3D view'; }
+/* deterministic pre-roll for headless verification: ?preroll=45&auto=inject */
+if (params.has('preroll')) {
+  const N = parseFloat(params.get('preroll') || '40');
+  for (let ts = 0; ts < N; ts += 1 / 30) {
+    t = ts;
+    if (params.has('auto') && t > 8 && !autoDone) { autoDone = true; injectWaiters(); }
+    demand(1 / 30); decide(1 / 30); integrate(eb, 1 / 30); integrate(wb, 1 / 30); stepPeds(1 / 30); cull();
+    const S = engine(1 / 30); stepWarden(1 / 30, S);
+    if (Math.abs(ts % 0.5) < 1 / 60) hud(S);
+  }
+}
+function resetSim() {
+  for (const v of eb) scene.remove(v.g);
+  for (const v of wb) scene.remove(v.g);
+  for (const p of peds) scene.remove(p.g);
+  eb = []; wb = []; peds = [];
+  t = 0; nextArr = 26; lastArr = -99; arrivalCount = 0; waveLong = 0; lastWaveLong = 0; waveLogged = true;
+  decoyUntil = -1; decoyQueue = 0; decoyT = 0; decoyMaxStop = 0; decoyMaxDwell = 0; decoyLogged = true;
+  LONG_S = 120; redirect = false; staleUntil = -1; inc = null; incN = 0; clip = null; clearT = 0; verStreak = 0;
+  timers.wave = 0; timers.bg = 0; timers.thru = 0; timers.wb = 0; timers.bus = 14; timers.zebra = 2;
+  Object.assign(warden, { x: -25, z: 7.2, tx: -25, tz: 7.2, state: 'idle', actT: 0, idleT: 0 });
+  drawSign(null); drawSign('');
+  $('log').innerHTML = ''; $('hist').textContent = 'none';
+}
+
+/* LAB recorder: ?lab=1&cycles=2 — replay scenarios headless, emit labelled dataset */
+function labMain() {
+  const CYCLES = parseInt(params.get('cycles') || '2');
+  const dataset = [];
+  const DT = 1 / 30;
+  const scenarios = [];
+  for (let c = 0; c < CYCLES; c++)
+    for (const scn of ['normal', 'inject', 'decoy', 'mixed']) scenarios.push(scn);
+  let si = 0;
+  function runScenario() {
+    if (si >= scenarios.length) { finish(); return; }
+    const scn = scenarios[si++];
+    resetSim();
+    let injDone = false, decDone = false, sampledAt = -2;
+    const injectT = 60, decoyT = 30;
+    for (let ts = 0; ts < 260; ts += DT) {
+      t = ts;
+      if ((scn === 'inject' || scn === 'mixed') && ts >= injectT && !injDone) { injectWaiters(); injDone = true; }
+      if ((scn === 'decoy' || scn === 'mixed') && ts >= decoyT && !decDone) { decoyUntil = t + 16; decoyQueue = 7; decoyMaxStop = 0; decoyMaxDwell = 0; decoyLogged = false; decDone = true; }
+      demand(DT); decide(DT); integrate(eb, DT); integrate(wb, DT); stepPeds(DT); cull();
+      const S = engine(DT); stepWarden(DT, S);
+        if (ts - sampledAt >= 2) {
+          sampledAt = ts;
+          const x = verFeatures(S);
+          // ground truth: genuine hazard = an injected car parked in the zone >= 120 s
+          const y = ((scn === 'inject' || scn === 'mixed') &&
+            S.parkedZone.some(v => !v.gateB && v.parkedT * TS >= 120)) ? 1 : 0;
+          dataset.push({ x, y });
+        }
+    }
+    document.title = 'LAB ' + si + '/' + scenarios.length;
+    requestAnimationFrame(runScenario);
+  }
+  function finish() {
+    document.title = 'DATASET_DONE ' + dataset.length;
+    document.body.innerHTML = '<pre id="dataset">done</pre>';
+    fetch(BASE + 'save', { method: 'PUT', body: JSON.stringify(dataset) });
+  }
+  requestAnimationFrame(runScenario);
+}
+
+/* GEN mode: ?gen=400 — render camera frames + projected YOLO labels (domain adaptation) */
+async function genMain() {
+  const N = parseInt(params.get('gen') || '400');
+  const frames = [];
+  resetSim();
+  let lastCap = -9;
+  const v3 = new THREE.Vector3();
+  for (let ts = 0; ts < 600 && frames.length < N; ts += 1 / 30) {
+    t = ts;
+    demand(1 / 30); decide(1 / 30); integrate(eb, 1 / 30); integrate(wb, 1 / 30); stepPeds(1 / 30); cull();
+    engine(1 / 30);
+    if (ts - lastCap < 1.2) continue;
+    lastCap = ts;
+    renderCCTV(capRenderer, CAP_W, CAP_H);
+    const labels = [];
+    for (const v of eb.concat(wb)) {
+      const bb = new THREE.Box3().setFromObject(v.g);
+      const pts = []; let ok = true;
+      for (const px of [bb.min.x, bb.max.x]) for (const py of [bb.min.y, bb.max.y]) for (const pz of [bb.min.z, bb.max.z]) {
+        v3.set(px, py, pz).project(cctvCam);
+        if (v3.z < -1 || v3.z > 1) { ok = false; }
+        pts.push([(v3.x * .5 + .5) * CAP_W, (-v3.y * .5 + .5) * CAP_H]);
+      }
+      if (!ok) continue;
+      const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+      const x1 = Math.max(0, Math.min(...xs)), x2 = Math.min(CAP_W, Math.max(...xs));
+      const y1 = Math.max(0, Math.min(...ys)), y2 = Math.min(CAP_H, Math.max(...ys));
+      if (x2 - x1 < 12 || y2 - y1 < 10) continue;
+      const cls = v.type === 'bus' ? 1 : 0;
+      labels.push(`${cls} ${((x1 + x2) / 2 / CAP_W).toFixed(4)} ${((y1 + y2) / 2 / CAP_H).toFixed(4)} ${((x2 - x1) / CAP_W).toFixed(4)} ${((y2 - y1) / CAP_H).toFixed(4)}`);
+    }
+    frames.push({ img: capCanvas.toDataURL('image/jpeg', 0.85), labels });
+  }
+  for (let i = 0; i < frames.length; i += 40) {
+    await fetch(BASE + 'save?name=frames_' + i + '.json', { method: 'PUT', body: JSON.stringify(frames.slice(i, i + 40)) });
+  }
+  document.title = 'GEN_DONE ' + frames.length;
+  document.body.innerHTML = '<pre>GEN_DONE ' + frames.length + '</pre>';
+}
+
+function mainLoop(now) {
+  const dt = Math.min(.05, (now - prev) / 1000); prev = now; t += dt;
+  if (params.has('auto') && t > 8 && !autoDone) { autoDone = true; injectWaiters(); }
+  demand(dt); decide(dt); integrate(eb, dt); integrate(wb, dt); stepPeds(dt); cull();
+  S = engine(dt); stepWarden(dt, S); stepPackets(dt);
+  metaT += dt; if (metaT > .7) { metaT = 0; [0, 1].forEach(i => sendPacket([camPt(i), CELL, EDGE], 0x22d3ee, 's', net === '5G' ? .7 : 1.0)); }
+  hudT += dt; if (hudT > .12) { hudT = 0; hud(S); }
+  controls.update();
+  if (fullCam) renderCCTV(renderer, innerWidth, innerHeight);
+  else {
+    renderer.render(scene, cam);
+    const pw = Math.round(innerWidth * 0.28), ph = Math.round(pw * 9 / 16);
+    renderer.setScissorTest(true);
+    renderer.setViewport(innerWidth - pw - 12, 12, pw, ph);
+    renderer.setScissor(innerWidth - pw - 12, 12, pw, ph);
+    renderCCTV(renderer, pw, ph);
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, innerWidth, innerHeight);
+  }
+}
+if (params.has('gen')) genMain();
+else if (params.has('lab')) labMain();
+else renderer.setAnimationLoop(mainLoop);
+</script>
+</body>
+</html>

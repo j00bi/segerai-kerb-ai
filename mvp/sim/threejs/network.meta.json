@@ -1,0 +1,16 @@
+{
+  "source": "net_A.net.xml",
+  "edges": 217,
+  "nodes": 162,
+  "vertices": 3150,
+  "quads": 1358,
+  "bounds_m": {
+    "dx": 1834.8,
+    "dz": 1617.0
+  },
+  "centre_offset": [
+    915.78,
+    -804.09
+  ],
+  "units": "metres, y-up, north = -z"
+}

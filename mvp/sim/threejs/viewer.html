@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>KL Sentral · Gate kerb — SUMO live view</title>
+<style>
+  body{margin:0;overflow:hidden;background:#0f172a;font-family:system-ui,Segoe UI,sans-serif;color:#e2e8f0}
+  .panel{background:#1e293be6;border-radius:12px;padding:11px 13px;font-size:12.5px;box-shadow:0 6px 24px #0009}
+  #hud{position:absolute;top:10px;left:10px;width:280px}
+  h3{margin:0 0 6px;font-size:14.5px}
+  #status{font-weight:700;padding:7px;border-radius:8px;text-align:center;margin:4px 0 8px;background:#16a34a;transition:background .3s}
+  .row{display:flex;justify-content:space-between;margin:2.5px 0;gap:8px}
+  .row span:last-child{font-weight:600;text-align:right}
+  #hint{position:absolute;bottom:8px;left:10px;color:#94a3b8;font-size:11.5px}
+</style>
+</head>
+<body>
+
+<div id="hud" class="panel">
+  <h3>KL Sentral · kerb (SUMO live)</h3>
+  <div id="status">NORMAL</div>
+  <div class="row"><span>Sim clock</span><span id="clk">-</span></div>
+  <div class="row"><span>Vehicles in scene</span><span id="nv">0</span></div>
+  <div class="row"><span>Longest kerb dwell</span><span id="dw">0 s</span></div>
+  <div class="row"><span>Approach queue</span><span id="qu">0 m</span></div>
+  <div class="row"><span>Kerb lane</span><span id="kl">open</span></div>
+</div>
+<div id="hint">Drag to rotate · scroll to zoom · live feed: sim/threejs/vehicles.json (500 ms)</div>
+
+<script type="importmap">
+{"imports":{
+  "three":"https://unpkg.com/three@0.160.0/build/three.module.js",
+  "three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"
+}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const $ = id => document.getElementById(id);
+const clamp = (x,a,b)=>Math.max(a,Math.min(b,x));
+
+/* ============ scene basics (prototype-style ortho) ============ */
+const renderer = new THREE.WebGLRenderer({ antialias:true });
+renderer.setPixelRatio(Math.min(devicePixelRatio,2)); renderer.setSize(innerWidth,innerHeight);
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0f172a);
+
+// kerb centre in SUMO coords (metres)
+const CX = 1585, CY = 1645;
+const P = (x,y,h=0)=>new THREE.Vector3(x-CX, h, -(y-CY));   // north = -z
+
+const F = 42; let aspect = innerWidth/innerHeight;
+const cam = new THREE.OrthographicCamera(-F*aspect/2, F*aspect/2, F/2, -F/2, -300, 500);
+cam.position.set(45,52,48); cam.lookAt(0,0,5);
+const controls = new OrbitControls(cam, renderer.domElement);
+controls.target.set(0,0,5); controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI/2.3; controls.minZoom = .5; controls.maxZoom = 4;
+addEventListener('resize',()=>{ aspect=innerWidth/innerHeight;
+  cam.left=-F*aspect/2; cam.right=F*aspect/2; cam.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight); });
+
+scene.add(new THREE.HemisphereLight(0xdbeafe,0x334155,1.0));
+const sun = new THREE.DirectionalLight(0xffffff,1.5);
+sun.position.set(25,45,18); sun.castShadow = true;
+sun.shadow.mapSize.set(2048,2048);
+Object.assign(sun.shadow.camera,{left:-60,right:60,top:60,bottom:-60,near:1,far:200});
+scene.add(sun);
+
+const mat=(c,e={})=>new THREE.MeshStandardMaterial({color:c,roughness:.8,...e});
+function box(w,h,d,color,x,y,z,parent=scene,extra={}){
+  const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat(color,extra));
+  m.position.set(x,y,z); m.castShadow=true; m.receiveShadow=true; parent.add(m); return m;
+}
+function label(text,x,y,z,bg='#0f172acc',fg='#e2e8f0',s=1){
+  const c=document.createElement('canvas'),ctx=c.getContext('2d');
+  ctx.font='bold 40px system-ui'; const w=ctx.measureText(text).width+30;
+  c.width=w; c.height=60; ctx.font='bold 40px system-ui';
+  ctx.fillStyle=bg; ctx.fillRect(0,0,w,60); ctx.fillStyle=fg; ctx.fillText(text,15,44);
+  const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(c),depthTest:false}));
+  sp.scale.set(w/60*1.1*s,1.1*s,1); sp.position.set(x,y,z); sp.renderOrder=10; scene.add(sp); return sp;
+}
+
+/* ============ ground (no grid — prototype clean look) ============ */
+box(220,.4,190,0x2f4a2f,0,-.2,10);
+
+/* ============ roads: muted ribbons from scene.json (full net) ============ */
+const sceneData = await fetch('scene.json').then(r=>r.json());
+const roadMat = mat(0x4b5563,{roughness:.95});
+function ribbon(pts,width){
+  // flat quad strip per segment, single mesh
+  const verts=[], idx=[];
+  const hw=width/2;
+  for(let i=0;i<pts.length-1;i++){
+    const [x1,y1]=pts[i], [x2,y2]=pts[i+1];
+    const dx=x2-x1, dy=y2-y1, ln=Math.hypot(dx,dy)||1e-9;
+    const nx=-dy/ln*hw, ny=dx/ln*hw;
+    const a=P(x1+nx,y1+ny,.06), b=P(x1-nx,y1-ny,.06), c=P(x2-nx,y2-ny,.06), d=P(x2+nx,y2+ny,.06);
+    const base=verts.length/3;
+    verts.push(a.x,a.y,a.z, b.x,b.y,b.z, c.x,c.y,c.z, d.x,d.y,d.z);
+    idx.push(base,base+1,base+2, base,base+2,base+3);
+  }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));
+  g.setIndex(idx); g.computeVertexNormals();
+  const m=new THREE.Mesh(g,roadMat); m.receiveShadow=true; scene.add(m);
+}
+let roadCount=0;
+for(const r of sceneData.roads){
+  ribbon(r.points, r.width);
+  roadCount++;
+}
+
+/* ============ zones from config/zones.json ============ */
+const zonesRaw = await fetch('../../config/zones.json').then(r=>r.json());
+const zones={}; for(const z of zonesRaw.zones) zones[z.id]=z;
+const ZONE_STYLE={bay:{color:0xef4444,label:1},queue:{color:0xf59e0b,label:1},crossing:{color:0x60a5fa,label:1},lane:{color:0x22c55e,label:0}};
+const zoneMesh={};
+for(const [zid,z] of Object.entries(zones)){
+  const shape=new THREE.Shape(z.poly.map(([x,y])=>new THREE.Vector2(x-CX,-(y-CY))));
+  const g=new THREE.ShapeGeometry(shape);
+  g.rotateX(-Math.PI/2);
+  const m=new THREE.Mesh(g,new THREE.MeshBasicMaterial({
+    color:ZONE_STYLE[z.kind]?.color??0x94a3b8,transparent:true,opacity:.2,side:THREE.DoubleSide}));
+  m.position.y=.12; scene.add(m); zoneMesh[zid]=m;
+  const cx=z.poly.reduce((s,p)=>s+p[0],0)/z.poly.length, cy=z.poly.reduce((s,p)=>s+p[1],0)/z.poly.length;
+  if(ZONE_STYLE[z.kind]?.label) label(zid.replace('_',' '),cx-CX,1,cy-CY,'#0f172acc','#fff',.7);
+}
+
+/* ============ station block + kerb furniture ============ */
+box(34,6,8,0xe2e8f0,P(1501.5,1691,3).x,3,P(1501.5,1691).z);           // station building
+label('STATION',P(1501.5,1691).x,7.5,P(1501.5,1691).z,'#1d4ed8cc');
+
+/* ============ vehicles (live feed) ============ */
+const MAXV=400;
+const vehGeo=new THREE.BoxGeometry(4.2,1.5,2); vehGeo.translate(0,.75,0);
+const vehMesh=new THREE.InstancedMesh(vehGeo,new THREE.MeshStandardMaterial(),MAXV);
+vehMesh.count=0; vehMesh.castShadow=true; scene.add(vehMesh);
+const carColors={car:0x94a3b8,bus:0x3b82f6,motorcycle:0x22c55e,truck:0xa855f7};
+const STOPPED=0xf59e0b;
+const dummy=new THREE.Object3D(); const col=new THREE.Color();
+
+let state={ts:0,kerb_dwell:0,queue_m:0,incident:null,vehicles:[]};
+async function poll(){
+  try{
+    const v=await fetch('vehicles.json',{cache:'no-store'}).then(r=>r.json());
+    state=v;
+    const near=v.vehicles.filter(veh=>Math.hypot(veh.x-CX,veh.y-CY)<150);
+    const m=new THREE.Matrix4();
+    near.slice(0,MAXV).forEach((veh,i)=>{
+      const p=P(veh.x,veh.y);
+      dummy.position.set(p.x,0.06,p.z);
+      dummy.rotation.y=-(veh.heading-90)*Math.PI/180;
+      dummy.updateMatrix(); vehMesh.setMatrixAt(i,dummy.matrix);
+      const stopped=veh.speed<0.3;
+      vehMesh.setColorAt(i,col.set(stopped?STOPPED:(carColors[veh.kind]||0x94a3b8)));
+    });
+    vehMesh.count=Math.min(near.length,MAXV);
+    vehMesh.instanceMatrix.needsUpdate=true;
+    if(vehMesh.instanceColor) vehMesh.instanceColor.needsUpdate=true;
+  }catch{/* no feed yet */}
+  setTimeout(poll,500);
+}
+poll();
+
+/* ============ HUD ============ */
+function hud(){
+  const s=17*3600+30*60+state.ts;
+  $('clk').textContent=`${(s/3600|0)}:${String((s%3600)/60|0).padStart(2,'0')}:${String(s%60|0).padStart(2,'0')}`;
+  $('nv').textContent=state.vehicles.length;
+  $('dw').textContent=`${state.kerb_dwell|0} s`;
+  $('qu').textContent=`${state.queue_m|0} m`;
+  const lost=state.kerb_dwell>=120;
+  $('kl').textContent=lost?'BLOCKED':'open';
+  let st='NORMAL';
+  if(lost&&!state.incident) st='WATCH · kerb lane lost';
+  if(state.incident) st=state.incident.state==='verified'?'UNVERIFIED · AWAIT WARDEN':state.incident.state==='responding'?'VERIFIED · RESPONDING':'VERIFIED · HIGH';
+  const col={'NORMAL':'#16a34a','WATCH · kerb lane lost':'#ca8a04','UNVERIFIED · AWAIT WARDEN':'#7c3aed','VERIFIED · RESPONDING':'#ea580c','VERIFIED · HIGH':'#dc2626'};
+  $('status').textContent=st; $('status').style.background=col[st];
+  // zone highlight: kerb bay blinks when lost
+  const blink=(Math.sin(performance.now()/180)+1)/2;
+  if(zoneMesh.kerb_bay) zoneMesh.kerb_bay.material.opacity=lost?.25+blink*.35:.2;
+}
+renderer.setAnimationLoop(()=>{ controls.update(); hud(); renderer.render(scene,cam); });
+</script>
+</body>
+</html>
