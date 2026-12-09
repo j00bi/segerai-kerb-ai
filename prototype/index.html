@@ -50,8 +50,6 @@
   #hint{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);font-size:11px;color:#64748b;background:#0f172acc;padding:4px 10px;border-radius:6px}
   #yolo{position:absolute;right:12px;bottom:12px;width:28vw;height:15.75vw;pointer-events:none;z-index:5;border-radius:8px;border:2px solid #334155;box-sizing:border-box}
   #yoloCap{position:absolute;right:14px;bottom:calc(15.75vw + 18px);font-size:11px;color:#22d3ee;background:#0f172acc;padding:2px 8px;border-radius:5px;z-index:6;pointer-events:none}
-  #pipHandle{position:absolute;height:22px;z-index:7;cursor:move;display:flex;align-items:center;padding:0 8px;font-size:11px;color:#cbd5e1;background:#1e293be6;border:1px solid #334155;border-radius:6px;user-select:none;touch-action:none}
-  body.fullcam #pipHandle{display:none}
   #hud h3{display:flex;justify-content:space-between;align-items:center;gap:8px}
   #hudToggle{padding:2px 7px;font-size:11px}
   body.hud-collapsed #hud{width:auto;max-width:360px}
@@ -66,7 +64,7 @@
   .embed #hint,.embed #legend{display:none}
   .dev{border-top:1px solid #334155;padding:5px 0;font-size:11.5px}
   .dev:first-of-type{border-top:0}
-  body.fullcam #yolo{left:0!important;top:0!important;right:0!important;bottom:0!important;width:100vw;height:100vh;border-radius:0}
+  body.fullcam #yolo{right:0;bottom:0;width:100vw;height:100vh;border-radius:0}
   body.fullcam #yoloCap{left:12px;right:auto;bottom:12px;top:auto;font-size:13px}
 </style>
 <script type="importmap">
@@ -182,14 +180,13 @@
   </div>
 </div>
 
-<div id="hint">Drag to rotate · scroll to zoom · H side panel · N network · drag CAM 1 handle (double-click resets) · traffic simulated</div>
+<div id="hint">Drag to rotate · scroll to zoom · H side panel · N network · traffic simulated</div>
 <div class="panel" id="shiftBox" style="display:none;position:absolute;left:14px;bottom:40px;z-index:7;min-width:300px;font-size:12px">
   <h4 id="shiftTitle">8-hour shift</h4>
   <div id="shiftBody">-</div>
 </div>
 <div id="legend">Real AI = YOLO + tracker + verifier · Rules = zones/dwell · Simulated = traffic, network, bus-hold mechanic</div>
 <canvas id="yolo"></canvas>
-<div id="pipHandle">CAM 1 · drag</div>
 <div id="yoloCap">CAM 1 · waiting for yolo-host…</div>
 
 <script type="module">
@@ -655,7 +652,6 @@ $('bCam').onclick = () => {
   fullCam = !fullCam;
   document.body.classList.toggle('fullcam', fullCam);
   $('bCam').textContent = fullCam ? 'Back to 3D view' : 'CAM 1 view';
-  if (!fullCam) applyPip();
 };
 CAMS.forEach((c, i) => { box(.18, 4, .18, 0x1f2937, c.x, 2, c.z); box(.8, .45, .5, 0xe5e7eb, c.x, 4.1, c.z - .2); label(`CAM ${i + 1}`, c.x, 5.1, c.z, '#0e7490cc', '#fff', .7); });
 const CELL = new THREE.Vector3(3, 9.2, 12);
@@ -834,13 +830,22 @@ function integrate(list, dt) {
 
 /* ============ pedestrians ============ */
 const pedCol = { pax: 0x2563eb, walk: 0x64748b, bus: 0x16a34a, busroad: 0x16a34a, zebra: 0x9333ea };
-function addPed(o) {
-  const g = new THREE.Group();
+function addPed(o) {  const g = new THREE.Group();
   const b = new THREE.Mesh(new THREE.BoxGeometry(.38, .75, .38), mat(pedCol[o.kind])); b.position.y = .5; b.castShadow = true;
   const h = new THREE.Mesh(new THREE.BoxGeometry(.3, .3, .3), mat(0xfde68a)); h.position.y = 1.03; h.castShadow = true;
   g.add(b, h);
   const p = Object.assign({ speed: rand(1.2, 1.6), wait: 0, delay: 0 }, o, { g });
   g.position.set(p.x, .2, p.z); g.visible = !(p.delay > 0); scene.add(g); peds.push(p); return p;
+}
+function spawnAlight(v, z0, z1, atLane) {
+  if (v.holdUnloading) { log('unloading held — no passengers alighted'); return; }
+  const n = 2 + (rnd() * 3 | 0);
+  for (let i = 0; i < n; i++) {
+    const x = v.x - 1.2 + i * .8;
+    addPed({ kind: 'busroad', bus: v, alight: true, x, z: z0, tx: x + rand(-.4, .4), tz: z1, delay: 1.5 / TS + i * .3 });
+  }
+  METRICS.alight_count += n;
+  log(atLane ? `🚌 ${n} passengers alighting at the lane` : `🚌 ${n} passengers alighting at the bay`);
 }
 function blockedAt(p, nx, nz) {
   // a pedestrian only waits before ENTERING a lane; once inside a lane they keep walking and cars wait for them
@@ -969,7 +974,10 @@ function busLogic(v, L, gap, dt) {
     case 'toBay':
       if (!v.chg && Math.abs(v.x - v.stopX) < .3 && v.v < .1) {
         v.phase = 'bayStop'; v.stopT = 0;
-        const n = 3 + (rnd() * 3 | 0); for (let i = 0; i < n; i++) { const x = v.x - 1.8 + i * .9; addPed({ kind: 'bus', x, z: 6.85, tx: x + rand(-1, 1), tz: 8.8, delay: i * .35 }); }
+        if (BENCH) {
+          const n = 3 + (rnd() * 3 | 0);
+          for (let i = 0; i < n; i++) { const x = v.x - 1.8 + i * .9; addPed({ kind: 'bus', x, z: 6.85, tx: x + rand(-1, 1), tz: 8.8, delay: i * .35 }); }
+        } else spawnAlight(v, 6.85, 8.8, false);
       } break;
     case 'bayStop': v.stopT += dt; v.hold = true; if (v.stopT > 4) { v.hold = false; v.stopX = BAY1 - 2.8; v.phase = 'exit'; } break;
     case 'exit': v.wantMerge = true; v.mergeTo = 0; if (!v.chg && safeChange(v, 0, eb)) { v.wantMerge = false; startChange(v, 0); v.stopX = null; v.phase = 'go'; } break;
@@ -980,10 +988,13 @@ function busLogic(v, L, gap, dt) {
         if (v.holdUnloading) {
           METRICS.unloading_prevented = true;
           log(`⏸️ Hold acknowledged, unloading held (lead ${((t - v.holdReqT) * TS).toFixed(1)} s).`);
-        } else {
+          log('unloading held — no passengers alighted');
+        } else if (BENCH) {
           const n = 3 + (rnd() * 3 | 0);
           for (let i = 0; i < n; i++) { const x = v.x - 1.8 + i * .9; addPed({ kind: 'busroad', bus: v, x, z: 8.2, tx: x + rand(-.4, .4), tz: 2.8, delay: i * .4 }); }
           log(`⚠️ ${n} bus passengers stepping out onto the carriageway.`);
+        } else {
+          spawnAlight(v, 2.8, 8.2, true);
         }
       } break;
     case 'inlaneStop':
@@ -993,7 +1004,11 @@ function busLogic(v, L, gap, dt) {
       break;
     case 'stuck':
       v.stopT += dt; v.hold = true;
-      if (!v.paxOut) { v.paxOut = true; for (let i = 0; i < 3; i++) { const x = v.x - 1 + i * .9; addPed({ kind: 'busroad', bus: v, x, z: 8.2, tx: x, tz: 2.8, delay: i * .4 }); } }
+      if (!v.paxOut) {
+        v.paxOut = true;
+        if (BENCH) { for (let i = 0; i < 3; i++) { const x = v.x - 1 + i * .9; addPed({ kind: 'busroad', bus: v, x, z: 8.2, tx: x, tz: 2.8, delay: i * .4 }); } }
+        else spawnAlight(v, 2.8, 8.2, true);
+      }
       if (v.stopT > 5 && safeChange(v, 1, eb)) { v.hold = false; startChange(v, 1); v.phase = 'go'; }
       break;
   }
@@ -1204,6 +1219,7 @@ function persistLongS() { if (STAGE) return; try { localStorage.setItem('kerb_lo
 const history = [];
 
 /* ============ run metrics (Phase 1 baseline) ============ */
+let BENCH = false;                     // bench keeps the pre-alighting scenario so published numbers stay comparable
 const METRICS = {
   mode: MODE, seed: SEED, injection: null,
   sim_s: 0, obstruction_s: 0, obstruction_episodes: 0,
@@ -1213,6 +1229,7 @@ const METRICS = {
   travel_s: [], vehicles_exited: 0,
   ped_exposure_person_s: 0, ped_exposure_max: 0,
   warning_lead_time_s: null, pax_person_seconds_in_lane: 0, unloading_prevented: false,
+  alight_count: 0, alight_exposure_person_s: 0,
   hold_requests: 0, hold_too_late: 0,
   gateB_queue_max: 0,
   evidence_before_deadline_5g: null, evidence_margin_5g: null,
@@ -1233,6 +1250,7 @@ function resetMetrics() {
     bus_delay_s: 0, bus_block_episodes: 0, travel_s: [], vehicles_exited: 0,
     ped_exposure_person_s: 0, ped_exposure_max: 0, _obstructing: false, _busBlk: false,
     warning_lead_time_s: null, pax_person_seconds_in_lane: 0, unloading_prevented: false,
+    alight_count: 0, alight_exposure_person_s: 0,
     hold_requests: 0, hold_too_late: 0, gateB_queue_max: 0,
     evidence_before_deadline_5g: null, evidence_margin_5g: null,
     evidence_before_deadline_4g: null, evidence_margin_4g: null,
@@ -1253,6 +1271,7 @@ function metricsTick(dt, s) {
     METRICS.bus_delay_s = +(METRICS.bus_delay_s + dt * TS).toFixed(1);
   } else METRICS._busBlk = false;
   if (s.onRoad > 0) METRICS.ped_exposure_person_s = +(METRICS.ped_exposure_person_s + s.onRoad * dt * TS).toFixed(1);
+  for (const p of peds) if (p.alight && onCarriage(p)) METRICS.alight_exposure_person_s = +(METRICS.alight_exposure_person_s + dt * TS).toFixed(1);
   METRICS.ped_exposure_max = Math.max(METRICS.ped_exposure_max, s.onRoad);
   const gb = eb.filter(v => v.gateB && v.v < .3).length;
   METRICS.gateB_queue_max = Math.max(METRICS.gateB_queue_max, gb);
@@ -1554,7 +1573,7 @@ if (STAGE) $('simPanel').style.display = 'block';
 if (EMBED) document.body.classList.add('embed');
 
 /* ============ UI shell: side panel, sections, HUD toggle, draggable PiP ============ */
-const SIDE_KEY = 'segera.ui.side', SEC_KEY = 'segera.ui.sections', HUD_KEY = 'segera.ui.hud', PIP_KEY = 'segera.ui.pip';
+const SIDE_KEY = 'segera.ui.side', SEC_KEY = 'segera.ui.sections', HUD_KEY = 'segera.ui.hud';
 const sideEl = $('side');
 function setSide(collapsed, save) {
   document.body.classList.toggle('side-collapsed', collapsed);
@@ -1596,45 +1615,6 @@ function setHud(collapsed, save) {
 }
 try { if (localStorage.getItem(HUD_KEY) === '1') setHud(true, false); } catch { }
 $('hudToggle').onclick = () => setHud(!document.body.classList.contains('hud-collapsed'), true);
-
-const yoloEl = $('yolo'), pipHandle = $('pipHandle');
-let pipMoved = false, pipPos = null, pipDrag = null;
-try {
-  const j = JSON.parse(localStorage.getItem(PIP_KEY) || 'null');
-  if (j && Number.isFinite(j.left) && Number.isFinite(j.top)) { pipPos = { left: j.left, top: j.top }; pipMoved = true; }
-} catch { }
-function pipDefault() { const w = yoloEl.offsetWidth, h = yoloEl.offsetHeight; return { left: innerWidth - w - 12, top: innerHeight - h - 12 }; }
-function pipClamp(p) {
-  const w = yoloEl.offsetWidth, h = yoloEl.offsetHeight;
-  return { left: Math.min(Math.max(p.left, 8), Math.max(8, innerWidth - w - 8)), top: Math.min(Math.max(p.top, 34), Math.max(34, innerHeight - h - 8)) };
-}
-function applyPip() {
-  if (document.body.classList.contains('fullcam')) return;
-  const p = pipClamp(pipPos || pipDefault());
-  pipPos = p;
-  yoloEl.style.left = p.left + 'px'; yoloEl.style.top = p.top + 'px'; yoloEl.style.right = 'auto'; yoloEl.style.bottom = 'auto';
-  pipHandle.style.left = p.left + 'px'; pipHandle.style.top = (p.top - 26) + 'px'; pipHandle.style.width = yoloEl.offsetWidth + 'px';
-}
-applyPip();
-addEventListener('resize', () => { pipPos = pipMoved ? pipClamp(pipPos) : pipDefault(); applyPip(); });
-pipHandle.addEventListener('pointerdown', e => {
-  if (document.body.classList.contains('fullcam')) return;
-  pipDrag = { dx: e.clientX - pipPos.left, dy: e.clientY - pipPos.top };
-  pipHandle.setPointerCapture(e.pointerId); e.preventDefault();
-});
-pipHandle.addEventListener('pointermove', e => {
-  if (!pipDrag) return;
-  pipPos = pipClamp({ left: e.clientX - pipDrag.dx, top: e.clientY - pipDrag.dy });
-  pipMoved = true; applyPip();
-});
-pipHandle.addEventListener('pointerup', () => {
-  if (!pipDrag) return; pipDrag = null;
-  try { localStorage.setItem(PIP_KEY, JSON.stringify(pipPos)); } catch { }
-});
-pipHandle.addEventListener('dblclick', () => {
-  pipMoved = false; pipPos = pipDefault(); applyPip();
-  try { localStorage.removeItem(PIP_KEY); } catch { }
-});
 
 const params = new URLSearchParams(location.search);
 let autoDone = false, metricsExported = false;
@@ -1866,6 +1846,7 @@ function shiftMain() {
 
 /* BENCH mode: ?bench=1&mode=A|B|C&seed=N&dur=300 — matched-seed run, exports metrics */
 function benchMain() {
+  BENCH = true;
   const dur = parseFloat(params.get('dur') || '300');
   const DT = 1 / 30;
   resetSim(); resetMetrics();
@@ -2048,6 +2029,7 @@ function scriptMain() {
 
 /* MATCHED before/after: ?compare=hold&test=blocked&seed=7 (deterministic fixed step) */
 function runScriptOnce(hold) {
+  BENCH = true;                        // matched-pair export keeps the published pre-alighting scenario
   resetSim(); resetMetrics();
   Object.assign(SCRIPT_ST, { approached: false, warning: false, stopped: false, doors: false, pax: false, operator: false, warnT: null, doorT: null, paxT: null, holdTried: false, occ: false, stoppedCar: false, movingCar: false, urgent: false });
   forceOcclude = _q.get('occlude') === '1';
