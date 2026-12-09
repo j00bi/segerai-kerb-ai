@@ -60,6 +60,7 @@
   <div class="row"><span>Bus</span><span id="bs">-</span></div>
   <div class="row"><span>Passengers on carriageway</span><span id="pr">0</span></div>
   <div class="row"><span>Advisory sign</span><span id="sg">OFF</span></div>
+  <div class="row" id="modeRow" style="display:none"><span>Run mode</span><span id="modeV">-</span></div>
   <div class="btns">
     <button id="bInj" class="b-red">Inject: cars waiting at bay mouth</button>
     <button id="bConf" class="b-blue" disabled>Warden: confirm</button>
@@ -69,6 +70,7 @@
     <button id="bDec" class="b-amb">Decoy: drop-off rush</button>
     <button id="bStale" class="b-amb">Decoy: stale report</button>
     <button id="bCam" class="b-gray">CAM 1 view</button>
+    <button id="bExp" class="b-gray">Export run</button>
   </div>
   <div id="log"></div>
 </div>
@@ -113,13 +115,38 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-/* path prefix so the page survives being mounted under /some/subpath */
-const BASE = (() => { const p = location.pathname.replace(/[^/]*$/, ''); return p.endsWith('/') ? p : p + '/'; })();
+/* resolve the served base path: works at "/" and under "/ainxt/" */
+function resolveBase() {
+  const path = location.pathname;
+  return path.slice(0, path.lastIndexOf('/') + 1) || '/';
+}
+const BASE = resolveBase();
+
+/* ============ run modes + seeded RNG ============ */
+/* A = no alerts, no warden intervention; B = reactive (today); C = predictive placeholder (same as B, tagged) */
+const _q = new URLSearchParams(location.search);
+const MODE = (_q.get('mode') || 'B').toUpperCase();
+/* detection source: sim = simulator ground truth (default), track = CAM 1 detections only */
+const SOURCE = (_q.get('source') || 'sim').toLowerCase();
+const TRACK_MODE = SOURCE === 'track';
+const MASK = _q.get('mask') === '1';     // poison sim-derived signals (proof harness)
+const INJ_FAST = _q.get('inj') === 'fast';   // demo pacing lever: pre-seed injected dwell
+const SEED = _q.has('seed') ? (parseInt(_q.get('seed'), 10) >>> 0) : ((Date.now() >>> 0) % 1000000007);
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+const rnd = mulberry32(SEED);                       // traffic stream (identical across modes)
+const fxRand = mulberry32((SEED ^ 0x9e3779b9) >>> 0); // visuals/packets only
 
 /* ============ basics ============ */
 const TS = 6;                         // traffic clock: sim seconds per real second
 let LONG_S = 120;                     // long-wait threshold (sim s), tuned by warden feedback
-const rand = (a, b) => a + Math.random() * (b - a);
+const rand = (a, b) => a + rnd() * (b - a);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const $ = id => document.getElementById(id);
 let t = 0;
@@ -228,6 +255,96 @@ function renderCCTV(r, w, h) {
   LABELS.forEach(l => l.visible = true);
   cctvCam.aspect = old; cctvCam.updateProjectionMatrix();
 }
+
+/* ============ Phase 2: tracker (camera-derived only) ============ */
+const TRACKS = new Map();
+let trackSeq = 0;
+const IOU_MIN = 0.3, CONFIRM_HITS = 2, MAX_MISS = 3, STILL_MOVE = 0.06;
+function iou(a, b) {
+  const x1 = Math.max(a[0], b[0]), y1 = Math.max(a[1], b[1]);
+  const x2 = Math.min(a[2], b[2]), y2 = Math.min(a[3], b[3]);
+  const inter = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+  const uni = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter;
+  return uni > 0 ? inter / uni : 0;
+}
+function updateTracks(dets, now) {
+  const used = new Set();
+  for (const tr of TRACKS.values()) {
+    let best = 0, bi = -1;
+    for (let i = 0; i < dets.length; i++) {
+      if (used.has(i) || dets[i].label !== tr.label) continue;
+      const v = iou(tr.box, dets[i].box);
+      if (v > best) { best = v; bi = i; }
+    }
+    if (best >= IOU_MIN) {
+      used.add(bi);
+      const d = dets[bi];
+      const cx = (d.box[0] + d.box[2]) / 2, cy = (d.box[1] + d.box[3]) / 2;
+      const move = Math.hypot(cx - tr.cx, cy - tr.cy) / Math.max(20, d.box[2] - d.box[0]);
+      if (move < STILL_MOVE) { if (tr.stillSince == null) tr.stillSince = now; }
+      else tr.stillSince = null;
+      tr.hits++; tr.miss = 0; tr.lastSeen = now; tr.box = d.box; tr.cx = cx; tr.cy = cy; tr.conf = d.conf;
+      tr.confirmed = tr.hits >= CONFIRM_HITS;
+    } else tr.miss++;
+  }
+  dets.forEach((d, i) => {
+    if (used.has(i)) return;
+    TRACKS.set(++trackSeq, {
+      id: trackSeq, label: d.label, box: d.box,
+      cx: (d.box[0] + d.box[2]) / 2, cy: (d.box[1] + d.box[3]) / 2, conf: d.conf,
+      hits: 1, miss: 0, firstSeen: now, lastSeen: now, stillSince: now, confirmed: false,
+    });
+  });
+  for (const [id, tr] of TRACKS) if (tr.miss > MAX_MISS) TRACKS.delete(id);
+}
+/* world zone rectangles -> CAM 1 pixels, same projection as the ?gen labels */
+const projCam = cctvCam.clone();
+projCam.aspect = CAP_W / CAP_H; projCam.updateProjectionMatrix(); projCam.updateMatrixWorld(true);
+function worldToPx(x, z) {
+  const v = new THREE.Vector3(x, 0.1, z).project(projCam);
+  return [(v.x * .5 + .5) * CAP_W, (-v.y * .5 + .5) * CAP_H];
+}
+const rectPx = (x0, x1, z0, z1) => [[x0, z0], [x1, z0], [x1, z1], [x0, z1]].map(([x, z]) => worldToPx(x, z));
+const ZQ = {
+  kerb: rectPx(ZONE0, ZONE1, 2.7, 4.6),
+  mouth: rectPx(-6, BAY0 + 2, 2.7, 4.6),
+  queue: rectPx(-25, ZONE1, 2.7, 4.6),
+};
+function inQuad(p, q) {
+  let inside = false;
+  for (let i = 0, j = 3; i < 4; j = i++) {
+    const xi = q[i][0], yi = q[i][1], xj = q[j][0], yj = q[j][1];
+    if (((yi > p[1]) !== (yj > p[1])) && (p[0] < (xj - xi) * (p[1] - yi) / (yj - yi + 1e-9) + xi)) inside = !inside;
+  }
+  return inside;
+}
+function trackFeatures() {
+  const now = t;
+  const kerb = [], mouth = [];
+  let queueN = 0, busInLane = 0, dwellMax = 0, nLong = 0, mouthBlocked = false;
+  for (const tr of TRACKS.values()) {
+    if (!tr.confirmed) continue;
+    const dwell = tr.stillSince == null ? 0 : (now - tr.stillSince) * TS;
+    const anchor = [tr.cx, tr.box[3]];                    // bottom-centre = ground contact
+    const inK = inQuad(anchor, ZQ.kerb), inM = inQuad(anchor, ZQ.mouth);
+    if (inQuad(anchor, ZQ.queue)) queueN++;
+    if (inK) {
+      kerb.push({ id: tr.id, dwell_s: +dwell.toFixed(1) });
+      dwellMax = Math.max(dwellMax, dwell);
+      if (dwell >= LONG_S) nLong++;
+    }
+    if (inM) { mouth.push({ id: tr.id, dwell_s: +dwell.toFixed(1) }); if (dwell >= LONG_S) mouthBlocked = true; }
+    if (tr.label === 'bus' && (inK || inM)) busInLane++;
+  }
+  const st = {
+    tracks: TRACKS.size,
+    confirmed: [...TRACKS.values()].filter(tr => tr.confirmed).length,
+    dwellMax: +dwellMax.toFixed(1), nLong, kerb, mouth,
+    queue_m: +(queueN * 4.5).toFixed(1), busInLane, mouthBlocked,
+  };
+  window.KERB_TRACK_STATE = st;
+  return st;
+}
 function drawYolo(j) {
   const cw = yoloCanvas.clientWidth, ch = yoloCanvas.clientHeight;
   yoloCanvas.width = cw; yoloCanvas.height = ch;
@@ -241,8 +358,19 @@ function drawYolo(j) {
     yoloCtx.fillStyle = '#22c55e';
     yoloCtx.fillText(`${d.label} ${d.conf}`, x1 * sx + 2, Math.max(12, y1 * sy - 4));
   }
-  $('ycap').textContent = `${j.count} det · ${j.infer_ms} ms`;
-  $('yoloCap').textContent = `CAM 1 · YOLO ${j.count} detections · ${j.infer_ms} ms`;
+  if (TRACK_MODE) {
+    yoloCtx.strokeStyle = '#38bdf8'; yoloCtx.lineWidth = 1.5;
+    for (const q of [ZQ.kerb, ZQ.mouth]) {
+      yoloCtx.beginPath(); yoloCtx.moveTo(q[0][0] * sx, q[0][1] * sy);
+      for (let i = 1; i < 4; i++) yoloCtx.lineTo(q[i][0] * sx, q[i][1] * sy);
+      yoloCtx.closePath(); yoloCtx.stroke();
+    }
+    yoloCtx.fillStyle = '#38bdf8';
+    for (const tr of TRACKS.values()) if (tr.confirmed)
+      yoloCtx.fillText('#' + tr.id, tr.box[0] * sx + 2, Math.max(12, tr.box[1] * sy - 18));
+  }
+  $('ycap').textContent = `${j.count} det · ${j.infer_ms} ms${TRACK_MODE ? ' · trk ' + TRACKS.size : ''}`;
+  $('yoloCap').textContent = `CAM 1 · YOLO ${j.count} detections · ${j.infer_ms} ms${TRACK_MODE ? ' · ' + TRACKS.size + ' tracks' : ''}`;
 }
 let yoloBusy = false;
 async function yoloTick() {
@@ -253,7 +381,9 @@ async function yoloTick() {
     const fd = new FormData(); fd.append('file', blob, 'frame.jpg');
     const r = await fetch(BASE + 'yolo', { method: 'POST', body: fd });
     if (!r.ok) throw new Error('yolo ' + r.status);
-    drawYolo(await r.json());
+    const j = await r.json();
+    updateTracks(j.detections, t);
+    drawYolo(j);
   } catch (e) {
     $('yoloCap').textContent = 'CAM 1 · yolo-host offline';
     $('ycap').textContent = 'offline';
@@ -358,9 +488,9 @@ const occ = v => !v.chg ? [v.lane] : (v.from === 1 && v.lane === 2) ? [1, 0, 2] 
 function addVeh(list, o) {
   const dir = list === eb ? 1 : -1, len = o.type === 'bus' ? 5.2 : 2.4, x = dir > 0 ? X0 : X1;
   if (list.some(v => occ(v).includes(o.lane) && Math.abs(v.x - x) < (v.len + len) / 2 + 1.5)) return null;   // entry clear?
-  const m = o.type === 'bus' ? busMesh() : carMesh(PAL[Math.random() * PAL.length | 0]);
+  const m = o.type === 'bus' ? busMesh() : carMesh(PAL[rnd() * PAL.length | 0]);
   const v = Object.assign({ dir, len, x, v: 3.5, vmax: o.type === 'bus' ? 3.6 : rand(4.2, 5.4), chg: false, from: o.lane, p: 0,
-    z: ZL[o.lane], stillT: 0, stopX: null, state: 'driving', hold: false }, o, m);
+    z: ZL[o.lane], stillT: 0, stopX: null, state: 'driving', hold: false, spawnT: t }, o, m);
   v.g.position.set(x, 0, v.z); v.g.rotation.y = dir > 0 ? 0 : Math.PI; scene.add(v.g); list.push(v); return v;
 }
 function leader(v, list) {
@@ -480,8 +610,9 @@ let redirect = false, staleUntil = -1;
 const timers = { wave: 0, bg: 0, thru: 0, wb: 0, bus: 14, zebra: 2 };
 
 function spawnPickup() {
-  if (signOn() && Math.random() < .4) { addVeh(eb, { type: 'car', lane: 0, intent: 'through', homeKerb: true }); return; } // complies with sign
-  const gateB = redirect && Math.random() < .7, near = Math.random() < .1;
+  const comply = rnd() < .4, wantB = rnd() < .7, near = rnd() < .1;   // always consume: matched streams across modes
+  if (signOn() && comply) { addVeh(eb, { type: 'car', lane: 0, intent: 'through', homeKerb: true }); return; } // complies with sign
+  const gateB = redirect && wantB;
   const stopX = gateB ? rand(23, 28) : near ? rand(-3, 1.5) : clamp(-10 + rand(-4, 4), -14, -6);
   const waitFor = (nextArr - t) < 26 ? arrivalCount + 1 : ((t - lastArr) < 8 ? arrivalCount : arrivalCount + 1);
   addVeh(eb, { type: 'car', lane: 0, intent: 'pickup', stopX, gateB, zone0: gateB ? 21.5 : ZONE0, waitFor });
@@ -503,15 +634,15 @@ function demand(dt) {
 
   const decoy = t < decoyUntil;
   const inWave = (nextArr - t) < 26 || (t - lastArr) < 8;
-  timers.wave += dt; if (!decoy && inWave && timers.wave > 2.3) { timers.wave = 0; if (Math.random() < .85) spawnPickup(); }
-  timers.bg += dt; if (!decoy && timers.bg > 6) { timers.bg = 0; Math.random() < .75 ? spawnDropoff() : spawnPickup(); }
+  timers.wave += dt; if (!decoy && inWave && timers.wave > 2.3) { timers.wave = 0; if (rnd() < .85) spawnPickup(); }
+  timers.bg += dt; if (!decoy && timers.bg > 6) { timers.bg = 0; rnd() < .75 ? spawnDropoff() : spawnPickup(); }
   if (decoyQueue > 0) { decoyT += dt; if (decoyT > .8) { decoyT = 0; { const d = spawnDropoff(); if (d) { d.decoy = true; decoyQueue--; } } } }
-  timers.thru += dt; if (timers.thru > 2.1) { timers.thru = 0; const ln = Math.random() < .6 ? 1 : 0; addVeh(eb, { type: 'car', lane: ln, intent: 'through', homeKerb: ln === 0 }); }
-  timers.wb += dt; if (timers.wb > 1.6) { timers.wb = 0; addVeh(wb, { type: 'car', lane: Math.random() < .5 ? 'w0' : 'w1', intent: 'through' }); }
+  timers.thru += dt; if (timers.thru > 2.1) { timers.thru = 0; const ln = rnd() < .6 ? 1 : 0; addVeh(eb, { type: 'car', lane: ln, intent: 'through', homeKerb: ln === 0 }); }
+  timers.wb += dt; if (timers.wb > 1.6) { timers.wb = 0; addVeh(wb, { type: 'car', lane: rnd() < .5 ? 'w0' : 'w1', intent: 'through' }); }
   timers.bus += dt; if (timers.bus > 24) { if (addVeh(eb, { type: 'bus', lane: 1, intent: 'bus', phase: 'approach' })) timers.bus = 0; }
   timers.zebra += dt;
   if (timers.zebra > 5) {
-    timers.zebra = 0; const up = Math.random() < .5;
+    timers.zebra = 0; const up = rnd() < .5;
     addPed({ kind: 'zebra', x: ZEBRA + rand(-.6, .6), z: up ? 7.4 : -6.8, tx: ZEBRA + rand(-.6, .6), tz: up ? -6.8 : 7.4 });
   }
 }
@@ -569,14 +700,14 @@ function busLogic(v, L, gap, dt) {
     case 'toBay':
       if (!v.chg && Math.abs(v.x - v.stopX) < .3 && v.v < .1) {
         v.phase = 'bayStop'; v.stopT = 0;
-        const n = 3 + (Math.random() * 3 | 0); for (let i = 0; i < n; i++) { const x = v.x - 1.8 + i * .9; addPed({ kind: 'bus', x, z: 6.85, tx: x + rand(-1, 1), tz: 8.8, delay: i * .35 }); }
+        const n = 3 + (rnd() * 3 | 0); for (let i = 0; i < n; i++) { const x = v.x - 1.8 + i * .9; addPed({ kind: 'bus', x, z: 6.85, tx: x + rand(-1, 1), tz: 8.8, delay: i * .35 }); }
       } break;
     case 'bayStop': v.stopT += dt; v.hold = true; if (v.stopT > 4) { v.hold = false; v.stopX = BAY1 - 2.8; v.phase = 'exit'; } break;
     case 'exit': v.wantMerge = true; v.mergeTo = 0; if (!v.chg && safeChange(v, 0, eb)) { v.wantMerge = false; startChange(v, 0); v.stopX = null; v.phase = 'go'; } break;
     case 'inlane':
       if (Math.abs(v.x - v.stopX) < .3 && v.v < .1) {
         v.phase = 'inlaneStop'; v.stopT = 0;
-        const n = 3 + (Math.random() * 3 | 0);
+        const n = 3 + (rnd() * 3 | 0);
         for (let i = 0; i < n; i++) { const x = v.x - 1.8 + i * .9; addPed({ kind: 'busroad', bus: v, x, z: 2.6, tx: x + rand(-.4, .4), tz: 7.8, delay: i * .4 }); }
         log(`⚠️ ${n} bus passengers stepping out onto the carriageway.`);
       } break;
@@ -606,7 +737,7 @@ function decide(dt) {
   }
 }
 function cull() {
-  eb = eb.filter(v => { if (v.x > X1 + 2) { scene.remove(v.g); return false; } return true; });
+  eb = eb.filter(v => { if (v.x > X1 + 2) { scene.remove(v.g); recordExit(v); return false; } return true; });
   wb = wb.filter(v => { if (v.x < X0 - 2) { scene.remove(v.g); return false; } return true; });
 }
 
@@ -614,7 +745,8 @@ function cull() {
 let inc = null, incN = 0, clearT = 0;
 const signOn = () => !!(inc && inc.confirmed);
 function openIncident(longW, busBlk, onRoad, bayMouth) {
-  inc = { id: ++incN, t0: t, clk: clock(), confirmed: false, confirmT: null, tl: [] };
+  inc = { id: ++incN, t0: t, clk: clock(), confirmed: false, confirmT: null, tl: [], mode: MODE };
+  METRICS.incidents++;
   const why = busBlk ? 'bus forced into the traffic lane' : onRoad ? 'passengers on the carriageway' : bayMouth ? 'bus-bay access obstructed' : `${longW.length} long waiters`;
   tl(`Raised: kerb lane lost + ${why}`);
   log(`🔴 Incident #${inc.id}: kerb lane lost and ${why}. Alert sent to the warden. Advisory sign held until a human confirms.`);
@@ -626,20 +758,41 @@ function tl(m) { if (inc) inc.tl.unshift(`${clock()} · ${m}`); }
 function closeIncident(reason) {
   log(`✅ Incident #${inc.id} closed (${reason}). Open for ${((t - inc.t0) * TS / 60).toFixed(1)} min of traffic time.`);
   history.push({ id: inc.id, outcome: reason, dur: (t - inc.t0) * TS / 60 });
+  if (reason === 'false alarm') METRICS.false_alerts++;
   inc = null; clearT = 0; clip = null;
   if (warden.state === 'onsite') { warden.state = 'return'; warden.tx = -25; warden.tz = 7.2; }
 }
 function engine(dt) {
-  const parkedZone = eb.filter(v => v.state === 'parked' && !v.gateB);
-  const longW = parkedZone.filter(v => v.parkedT * TS >= LONG_S);
-  for (const v of longW) if (!v.flagged) { v.flagged = true; waveLong++; }
-  const kerbLost = longW.length > 0;
-  const busBlk = eb.some(v => v.intent === 'bus' && ['inlane', 'inlaneStop', 'stuck'].includes(v.phase));
-  const onRoad = peds.filter(p => p.kind === 'busroad' && onCarriage(p)).length;
-
-  const bayMouth = longW.some(v => v.x > -6);                       // waiting car obstructs bus-bay access (critical access)
-  const score = verScore(verFeatures({ parkedZone, longW, kerbLost, busBlk, onRoad }));
-  if (score != null) {
+  /* source=sim reads simulator state; source=track reads tracker output only.
+     mask=1 empties every sim-derived signal, so an alert can only come from tracks. */
+  const useSim = SOURCE === 'sim' && !MASK;
+  let parkedZone = [], longW = [], kerbLost = false, busBlk = false, onRoad = 0, bayMouth = false, rb = null, trk = null;
+  if (useSim) {
+    parkedZone = eb.filter(v => v.state === 'parked' && !v.gateB);
+    longW = parkedZone.filter(v => v.parkedT * TS >= LONG_S);
+    for (const v of longW) if (!v.flagged) { v.flagged = true; waveLong++; }
+    kerbLost = longW.length > 0;
+    busBlk = eb.some(v => v.intent === 'bus' && ['inlane', 'inlaneStop', 'stuck'].includes(v.phase));
+    onRoad = peds.filter(p => p.kind === 'busroad' && onCarriage(p)).length;
+    bayMouth = longW.some(v => v.x > -6);               // waiting car obstructs bus-bay access
+  } else if (TRACK_MODE) {
+    trk = trackFeatures();
+    parkedZone = trk.kerb;
+    longW = parkedZone.filter(v => v.dwell_s >= LONG_S);
+    kerbLost = longW.length > 0;
+    busBlk = trk.busInLane > 0;
+    bayMouth = trk.mouthBlocked;
+    onRoad = 0;                                         // fine-tuned detector has no pedestrian class
+  }
+  const feats = useSim
+    ? verFeatures({ parkedZone, longW, kerbLost, busBlk, onRoad })
+    : trk
+      ? [trk.dwellMax, trk.nLong, trk.queue_m / 4.5, trk.busInLane ? 1 : 0, 0, trk.mouthBlocked ? 1 : 0]
+      : [0, 0, 0, 0, 0, 0];                             // masked sim with no tracks
+  const score = verScore(feats);
+  if (MODE === 'A') {
+    verStreak = 0;                                    // mode A: detect, never alert, no intervention
+  } else if (score != null) {
     // learned gate: score >= theta for 3 consecutive ticks
     if (!inc && score >= VERIFIER.theta) {
       verStreak++;
@@ -651,14 +804,14 @@ function engine(dt) {
     if (!kerbLost && !busBlk && onRoad === 0) { clearT += dt; if (clearT > 3) closeIncident(inc.confirmed ? 'cleared after response' : 'cleared on its own, unverified'); }
     else clearT = 0;
   }
-  // decoy evaluation
-  if (t < decoyUntil + 20) { const dz = parkedZone.filter(v => v.decoy); decoyMaxStop = Math.max(decoyMaxStop, dz.length); decoyMaxDwell = Math.max(decoyMaxDwell, ...dz.map(v => v.parkedT * TS), 0); }
-  else if (!decoyLogged) { decoyLogged = true; log(`🧪 Drop-off rush decoy: up to ${decoyMaxStop} cars at the kerb, longest stop ${decoyMaxDwell | 0} s, under the ${LONG_S | 0} s limit. No alert raised ✓`); }
+  // decoy evaluation (simulator-only bookkeeping)
+  if (useSim && t < decoyUntil + 20) { const dz = parkedZone.filter(v => v.decoy); decoyMaxStop = Math.max(decoyMaxStop, dz.length); decoyMaxDwell = Math.max(decoyMaxDwell, ...dz.map(v => v.parkedT * TS), 0); }
+  else if (useSim && !decoyLogged) { decoyLogged = true; log(`🧪 Drop-off rush decoy: up to ${decoyMaxStop} cars at the kerb, longest stop ${decoyMaxDwell | 0} s, under the ${LONG_S | 0} s limit. No alert raised ✓`); }
 
   // clip upload progress + packets
   if (clip && !clip.done) {
     const f = (t - clip.start) / clip.dur;
-    if (Math.random() < dt * 6) sendPacket([camPt(0), CELL, EDGE], 0xf97316, 'l', .8);
+    if (fxRand() < dt * 6) sendPacket([camPt(0), CELL, EDGE], 0xf97316, 'l', .8);
     if (f >= 1) { clip.done = true; clip.deliveredAt = t; sendPacket([EDGE, CELL, wardenPt()], 0xf97316, 'l', .7); tl(`Evidence clip delivered to warden phone (+${(t - clip.start).toFixed(1)} s)`); log(`📹 Evidence clip reached the warden's phone after ${(t - clip.start).toFixed(1)} s on ${clip.net} (modelled).`); }
   }
 
@@ -673,19 +826,21 @@ function engine(dt) {
 
   const blink = (Math.sin(t * 8) + 1) / 2;
   kerbHL.material.opacity = kerbLost ? .2 + blink * .3 : 0;
-  const rb = eb.find(v => v.intent === 'bus' && ['inlaneStop', 'stuck'].includes(v.phase));
-  roadHL.material.opacity = (rb && onRoad > 0) ? .25 + blink * .35 : 0; if (rb) roadHL.position.x = rb.x;
+  if (useSim) {
+    rb = eb.find(v => v.intent === 'bus' && ['inlaneStop', 'stuck'].includes(v.phase));
+    roadHL.material.opacity = (rb && onRoad > 0) ? .25 + blink * .35 : 0; if (rb) roadHL.position.x = rb.x;
+    for (const v of eb) if (v.state === 'parked' || v.flagged) {
+      const lw = v.state === 'parked' && v.parkedT * TS >= LONG_S && !v.gateB;
+      v.bodyMat.emissive.set(lw ? 0xf59e0b : 0x000000); v.bodyMat.emissiveIntensity = lw ? .2 + blink * .6 : 0;
+    }
+  } else { roadHL.material.opacity = 0; }
   zebraHL.material.opacity = Math.max(0, zebraHL.material.opacity - dt * .3);
-  for (const v of eb) if (v.state === 'parked' || v.flagged) {
-    const lw = v.state === 'parked' && v.parkedT * TS >= LONG_S && !v.gateB;
-    v.bodyMat.emissive.set(lw ? 0xf59e0b : 0x000000); v.bodyMat.emissiveIntensity = lw ? .2 + blink * .6 : 0;
-  }
   const on = signOn();
   drawSign(on ? (redirect ? 'NO WAITING|PICK-UP: GATE B' : 'NO WAITING|KEEP BUS BAY CLEAR') : '');
   signBack.material.emissive.set(on ? 0xf59e0b : 0x000000); signBack.material.emissiveIntensity = on ? .5 + blink * .5 : 0;
   cellLed.material.emissiveIntensity = .6 + blink * 1.2;
 
-  return { parkedZone, longW, kerbLost, busBlk, onRoad, rb, score };
+  return { parkedZone, longW, kerbLost, busBlk, onRoad, rb, score, source: useSim ? 'sim' : 'track', trk };
 }
 
 /* ============ learned verifier + persistence ============ */
@@ -708,6 +863,60 @@ try { const s = parseFloat(localStorage.getItem('kerb_long_s')); if (s >= 60 && 
 function persistLongS() { try { localStorage.setItem('kerb_long_s', LONG_S); } catch { } }
 const history = [];
 
+/* ============ run metrics (Phase 1 baseline) ============ */
+const METRICS = {
+  mode: MODE, seed: SEED, injection: null,
+  sim_s: 0, obstruction_s: 0, obstruction_episodes: 0,
+  incidents: 0, verified: 0, false_alerts: 0, time_to_verify_s: [],
+  interventions: { dispatch: 0, confirm: 0, false_alarm: 0, tow: 0, barrier: 0, ops: 0, reopen: 0, redirect: 0, warden_move: 0 },
+  bus_delay_s: 0, bus_block_episodes: 0,
+  travel_s: [], vehicles_exited: 0,
+  ped_exposure_person_s: 0, ped_exposure_max: 0,
+  _obstructing: false, _busBlk: false,
+};
+window.KERB_METRICS = METRICS;
+function resetMetrics() {
+  Object.assign(METRICS, {
+    injection: null,
+    sim_s: 0, obstruction_s: 0, obstruction_episodes: 0,
+    incidents: 0, verified: 0, false_alerts: 0, time_to_verify_s: [],
+    interventions: { dispatch: 0, confirm: 0, false_alarm: 0, tow: 0, barrier: 0, ops: 0, reopen: 0, redirect: 0, warden_move: 0 },
+    bus_delay_s: 0, bus_block_episodes: 0, travel_s: [], vehicles_exited: 0,
+    ped_exposure_person_s: 0, ped_exposure_max: 0, _obstructing: false, _busBlk: false,
+  });
+}
+function metricsTick(dt, s) {
+  METRICS.sim_s = +(t * TS).toFixed(1);
+  if (s.kerbLost) {
+    if (!METRICS._obstructing) { METRICS._obstructing = true; METRICS.obstruction_episodes++; }
+    METRICS.obstruction_s = +(METRICS.obstruction_s + dt * TS).toFixed(1);
+  } else METRICS._obstructing = false;
+  if (s.busBlk) {
+    if (!METRICS._busBlk) { METRICS._busBlk = true; METRICS.bus_block_episodes++; }
+    METRICS.bus_delay_s = +(METRICS.bus_delay_s + dt * TS).toFixed(1);
+  } else METRICS._busBlk = false;
+  if (s.onRoad > 0) METRICS.ped_exposure_person_s = +(METRICS.ped_exposure_person_s + s.onRoad * dt * TS).toFixed(1);
+  METRICS.ped_exposure_max = Math.max(METRICS.ped_exposure_max, s.onRoad);
+}
+function recordExit(v) {
+  METRICS.vehicles_exited++;
+  METRICS.travel_s.push(+(((t - (v.spawnT || 0)) * TS)).toFixed(1));
+}
+function metricsSummary() {
+  const mean = a => a.length ? +(a.reduce((x, y) => x + y, 0) / a.length).toFixed(1) : null;
+  return Object.assign({}, METRICS, {
+    mean_travel_s: mean(METRICS.travel_s),
+    mean_time_to_verify_s: mean(METRICS.time_to_verify_s),
+    generated_at: new Date().toISOString(),
+  });
+}
+function exportMetrics() {
+  const m = metricsSummary();
+  window.KERB_METRICS_FINAL = m;
+  document.title = 'METRICS_DONE ' + JSON.stringify(m);
+  return m;
+}
+
 /* ============ warden ============ */
 function stepWarden(dt, s) {
   const dx = warden.tx - warden.x, dz = warden.tz - warden.z, d = Math.hypot(dx, dz);
@@ -716,8 +925,8 @@ function stepWarden(dt, s) {
   else if (warden.state === 'return') warden.state = 'idle';
   if (warden.state === 'onsite') {
     warden.actT += dt;
-    const target = s.parkedZone.filter(v => v.parkedT * TS >= 60 && !v.moveAlong).sort((a, b) => Math.abs(a.x - warden.x) - Math.abs(b.x - warden.x))[0];
-    if (target && warden.actT > 1.5) { warden.actT = 0; target.moveAlong = true; warden.tx = target.x; warden.tz = 5.15; log(`🦺 Warden moved on a car that had waited ${(target.parkedT * TS) | 0} s.`); if (inc) tl('Warden moved a waiting car along'); }
+    const target = eb.filter(v => v.state === 'parked' && !v.gateB && v.parkedT * TS >= 60 && !v.moveAlong).sort((a, b) => Math.abs(a.x - warden.x) - Math.abs(b.x - warden.x))[0];
+    if (target && warden.actT > 1.5) { warden.actT = 0; target.moveAlong = true; METRICS.interventions.warden_move++; warden.tx = target.x; warden.tz = 5.15; log(`🦺 Warden moved on a car that had waited ${(target.parkedT * TS) | 0} s.`); if (inc) tl('Warden moved a waiting car along'); }
     if (!inc && !target && warden.actT > 6) { warden.state = 'return'; warden.tx = -25; warden.tz = 7.2; }
   }
   warden.g.position.set(warden.x, .2, warden.z); wLabel.position.set(warden.x, 2.4, warden.z);
@@ -734,13 +943,17 @@ function hud(s) {
   $('lw').textContent = s.longW.length; $('th').textContent = LONG_S | 0;
   $('kl').textContent = s.kerbLost ? 'LOST (blocked)' : 'open';
   $('ms').textContent = s.score != null ? s.score.toFixed(2) + (s.score >= VERIFIER.theta ? ' ≥ θ' : '') : '-';
-  $('bs').textContent = s.busBlk ? 'stopped in traffic lane' : eb.some(v => v.phase === 'bayStop') ? 'in bay ✓' : '-';
+  $('bs').textContent = s.busBlk ? 'stopped in traffic lane' : (!TRACK_MODE && eb.some(v => v.phase === 'bayStop')) ? 'in bay ✓' : '-';
   $('pr').textContent = s.onRoad;
   $('sg').textContent = signOn() ? 'ON (human-confirmed)' : inc ? 'HELD (awaiting confirm)' : 'OFF';
   $('bConf').disabled = !(inc && !inc.confirmed); $('bFA').disabled = !(inc && !inc.confirmed);
   $('bDisp').disabled = warden.state === 'going' || warden.state === 'onsite';
   $('bTow').disabled = $('bBarr').disabled = $('bOps').disabled = !inc;
   $('bReop').disabled = !(inc && inc.confirmed);
+  if (MODE === 'A') {   // no intervention policy: detection runs, response controls are off
+    $('bConf').disabled = $('bFA').disabled = $('bDisp').disabled = true;
+    $('bTow').disabled = $('bBarr').disabled = $('bOps').disabled = $('bReop').disabled = $('bRed').disabled = true;
+  }
   $('hist').innerHTML = history.length ? history.slice(-4).map(h => `#${h.id} ${h.outcome} · ${h.dur.toFixed(1)} min`).join('<br>') : 'none';
   // network
   $('clipT').textContent = `${uploadTime().toFixed(1)} s`;
@@ -752,72 +965,88 @@ function hud(s) {
   } else { $('clipBar').style.width = '0%'; $('clipS').textContent = 'none'; }
   // incident card
   if (!inc) { $('cardBody').innerHTML = '<span class="muted">No open incident.</span>'; return; }
-  const longest = Math.max(0, ...s.longW.map(v => v.parkedT * TS));
-  const xs = s.longW.map(v => v.x); const span = xs.length ? `x ${Math.min(...xs).toFixed(0)} to ${Math.max(...xs).toFixed(0)}` : '-';
+  const longest = Math.max(0, ...s.longW.map(v => v.dwell_s != null ? v.dwell_s : v.parkedT * TS));
+  const xs = s.longW.map(v => v.x).filter(v => Number.isFinite(v));
+  const span = xs.length ? `x ${Math.min(...xs).toFixed(0)} to ${Math.max(...xs).toFixed(0)}` : s.longW.length ? `track IDs ${s.longW.map(v => '#' + v.id).join(', ')}` : '-';
   const ev = clip ? (clip.done ? '✅ clip received' : `⏳ clip ${(clamp((t - clip.start) / clip.dur, 0, 1) * 100) | 0}%`) : '-';
   const stale = t < staleUntil ? '<br>Crowd report: <span class="tag" style="background:#7f1d1d">STALE 9 m 12 s · conflicts with camera</span>' : '';
   $('cardBody').innerHTML = `
     <div><b>#${inc.id}</b> <span class="tag" style="background:${$('status').style.background}">${$('status').textContent}</span> · raised ${inc.clk}</div>
     <div style="margin-top:4px"><b>Where:</b> Gate A kerb, eastbound kerb lane (${span})</div>
-    <div><b>Cause:</b> ${s.longW.length} car(s) waiting ≥ ${LONG_S | 0} s in the no-waiting zone (longest ${longest | 0} s)</div>
+    <div><b>Source:</b> ${s.source === 'track' ? 'CAM 1 tracker · YOLO detections + IoU tracks' : 'simulator ground truth'}</div>
+    <div><b>Cause:</b> ${s.longW.length} ${s.source === 'track' ? 'tracked vehicle(s)' : 'car(s)'} waiting ≥ ${LONG_S | 0} s in the no-waiting zone (longest ${longest | 0} s)</div>
     <div><b>Safety impact:</b> ${s.busBlk ? 'bus stopped in the traffic lane · ' : ''}${s.onRoad} passenger(s) on the carriageway${s.longW.length >= 3 ? ' · kerb lane lost' : ''}</div>
     <div><b>Evidence:</b> live telemetry · snapshot · ${ev}</div>
-    <div><b>Input age:</b> CAM 1 ${(net === '5G' ? rand(.2, .4) : rand(.4, .9)).toFixed(1)} s · CAM 2 ${(net === '5G' ? rand(.2, .4) : rand(.4, .9)).toFixed(1)} s <span class="muted">(modelled)</span>${stale}</div>
+    <div><b>Input age:</b> CAM 1 ${(net === '5G' ? .2 + fxRand() * .2 : .4 + fxRand() * .5).toFixed(1)} s · CAM 2 ${(net === '5G' ? .2 + fxRand() * .2 : .4 + fxRand() * .5).toFixed(1)} s <span class="muted">(modelled)</span>${stale}</div>
     <div><b>Suggested:</b> ${warden.state === 'onsite' ? 'warden on site, moving cars along' : 'dispatch warden to Gate A kerb'} · check the Gate B crossing before redirecting</div>
     ${inc.confirmT != null ? `<div><b>Time to verify:</b> ${(inc.confirmT - inc.t0).toFixed(1)} s (real) ${inc.noClip ? '· confirmed on telemetry only' : '· with video'}</div>` : ''}
     <div class="tl">${inc.tl.join('<br>')}</div>`;
 }
 
 /* ============ buttons ============ */
-$('bConf').onclick = () => {
-  if (!inc || inc.confirmed) return;
+function confirmIncident(auto) {
+  if (!inc || inc.confirmed) return false;
   inc.confirmed = true; inc.confirmT = t; inc.noClip = !(clip && clip.done);
-  LONG_S = Math.max(60, LONG_S * .95); persistLongS();
+  METRICS.verified++; METRICS.time_to_verify_s.push(+((t - inc.t0)).toFixed(1)); METRICS.interventions.confirm++;
+  if (!auto) { LONG_S = Math.max(60, LONG_S * .95); persistLongS(); }
   tl(`Warden confirmed${inc.noClip ? ' (before the clip arrived)' : ' after watching the clip'} · advisory sign ON`);
   log(`🟠 Warden confirmed incident #${inc.id}. Sign is now ON. Long-wait limit tuned to ${LONG_S | 0} s.`);
   sendPacket([wardenPt(), CELL, EDGE], 0x22c55e, 's', .5);
-};
+  return true;
+}
+$('bConf').onclick = () => confirmIncident(false);
 $('bFA').onclick = () => {
-  if (!inc) return; LONG_S = Math.min(300, LONG_S * 1.10); persistLongS();
+  if (!inc) return; METRICS.false_alerts++; METRICS.interventions.false_alarm++;
+  LONG_S = Math.min(300, LONG_S * 1.10); persistLongS();
   log(`↩️ Warden marked it a false alarm. Long-wait limit raised to ${LONG_S | 0} s (stricter).`); closeIncident('false alarm');
 };
-$('bDisp').onclick = () => {
+function dispatchWarden(auto) {
   const lw = eb.filter(v => v.state === 'parked' && !v.gateB).sort((a, b) => b.parkedT - a.parkedT)[0];
   warden.tx = lw ? lw.x : -8; warden.tz = 5.15; warden.state = 'going';
+  METRICS.interventions.dispatch++;
   log('🦺 Warden dispatched to the Gate A kerb.'); if (inc) tl('Warden dispatched');
   sendPacket([EDGE, CELL, wardenPt()], 0x22c55e, 'm', .6);
-};
+}
+$('bDisp').onclick = () => dispatchWarden(false);
 $('bRed').onclick = () => {
   if (redirect) { redirect = false; log('Redirect to Gate B turned off.'); $('bRed').textContent = 'Redirect pick-ups → Gate B'; return; }
   const onZebra = peds.filter(p => p.kind === 'zebra' && onCarriage(p)).length;
   const qB = eb.filter(v => v.x > 12 && v.x < 24 && v.v < .3).length;
   if (onZebra >= 3 || qB >= 3) { zebraHL.material.opacity = .7; log(`⛔ Reroute not advised: Gate B crossing busy (${onZebra} people crossing, ${qB} cars queued). Pushing pick-ups there would move the risk onto the crossing.`); if (inc) tl('Reroute check failed: Gate B crossing at risk'); return; }
-  redirect = true; $('bRed').textContent = 'Stop redirect'; log(`↪️ Reroute check passed (${onZebra} people crossing, ${qB} queued). New pick-ups are directed to Gate B.`); if (inc) tl('Pick-ups redirected to Gate B (check passed)');
+  redirect = true; METRICS.interventions.redirect++; $('bRed').textContent = 'Stop redirect'; log(`↪️ Reroute check passed (${onZebra} people crossing, ${qB} queued). New pick-ups are directed to Gate B.`); if (inc) tl('Pick-ups redirected to Gate B (check passed)');
 };
 function injectWaiters() {
   let n = 0;
+  const seedDwell = (LONG_S - 12 * TS) / TS;   // demo-fast: 120 s policy threshold ~12 s after click
   for (const x of [1.2, -1.8, -4.8]) {
     const here = eb.find(o => occ(o).includes(0) && Math.abs(o.x - x) < 2.6);
     if (here && here.state !== 'parked') continue;                    // a moving car is there: skip this slot
     let v = here;
-    if (!v) { const m = carMesh(PAL[Math.random() * PAL.length | 0]); v = Object.assign({ dir: 1, len: 2.4, x, v: 0, vmax: 4.8, chg: false, from: 0, lane: 0, p: 0, z: ZL[0], stillT: 0, type: 'car', intent: 'pickup', state: 'parked', parkedT: 0, stopX: x, zone0: ZONE0, hold: false }, m); v.g.position.set(x, 0, v.z); scene.add(v.g); eb.push(v); }
+    if (!v) { const m = carMesh(PAL[rnd() * PAL.length | 0]); v = Object.assign({ dir: 1, len: 2.4, x, v: 0, vmax: 4.8, chg: false, from: 0, lane: 0, p: 0, z: ZL[0], stillT: 0, type: 'car', intent: 'pickup', state: 'parked', parkedT: 0, stopX: x, zone0: ZONE0, hold: false, spawnT: t }, m); v.g.position.set(x, 0, v.z); scene.add(v.g); eb.push(v); }
     Object.assign(v, { intent: 'pickup', injected: true, waitFor: arrivalCount + 2, paxAt: null, paxSpawned: false, boarded: false, gateB: false });
+    if (INJ_FAST) v.parkedT = Math.max(v.parkedT, seedDwell);
     n++;
   }
-  log(n ? `🎯 Injected (judge): ${n} pick-up car${n > 1 ? 's' : ''} waiting at the bus-bay mouth for a later train.` : '🎯 Bay mouth busy with moving traffic. Try again in a moment.');
+  if (n > 0) METRICS.injection = INJ_FAST ? 'fast' : 'natural';
+  log(n ? (INJ_FAST
+    ? `🎯 Injected (demo-fast): ${n} pick-up car${n > 1 ? 's' : ''}, dwell pre-seeded for demonstration.`
+    : `🎯 Injected (judge): ${n} pick-up car${n > 1 ? 's' : ''} waiting at the bus-bay mouth for a later train.`)
+    : '🎯 Bay mouth busy with moving traffic. Try again in a moment.');
 }
 $('bInj').onclick = injectWaiters;
 /* ============ coordinator actions ============ */
 $('bTow').onclick = () => {
   if (!inc) return;
+  METRICS.interventions.tow++;
   const lw = eb.filter(v => v.state === 'parked' && !v.gateB).sort((a, b) => b.parkedT - a.parkedT)[0];
   if (lw) { lw.moveAlong = true; tl(`Tow requested · longest waiter (${(lw.parkedT * TS) | 0} s) moved along`); log(`🚛 Tow requested: longest waiter moved along.`); }
   else { tl('Tow requested · nothing parked'); log('🚛 Tow requested, nothing to tow.'); }
 };
-$('bBarr').onclick = () => { if (!inc) return; tl('Gate A barrier closed to new entries'); log('🚧 Coordinator closed the Gate A barrier to new entries.'); };
-$('bOps').onclick = () => { if (!inc) return; tl('Ops desk notified (escalated)'); log('📞 Ops desk notified of the incident.'); };
+$('bBarr').onclick = () => { if (!inc) return; METRICS.interventions.barrier++; tl('Gate A barrier closed to new entries'); log('🚧 Coordinator closed the Gate A barrier to new entries.'); };
+$('bOps').onclick = () => { if (!inc) return; METRICS.interventions.ops++; tl('Ops desk notified (escalated)'); log('📞 Ops desk notified of the incident.'); };
 $('bReop').onclick = () => {
   if (!inc || !inc.confirmed) return;
+  METRICS.interventions.reopen++;
   const n = eb.filter(v => v.state === 'parked' && !v.gateB);
   n.forEach(v => v.moveAlong = true);
   tl(`Lane ordered reopened · ${n.length} parked car(s) instructed to leave`);
@@ -832,9 +1061,13 @@ $('m5').onclick = () => setNet('5G'); $('m4').onclick = () => setNet('4G');
 let metaT = 0, prev = performance.now(); let S = null;
 log('Baseline: normal flow at the Gate A kerb. CAM 1 and CAM 2 are streaming events over 5G.');
 if (VERIFIER) { const c = VERIFIER.confusion; $('cm').innerHTML = `logistic gate · θ=${VERIFIER.theta} · F1=${VERIFIER.f1} (test n=${VERIFIER.n_test})<br>tp ${c.tp} · fp ${c.fp} · tn ${c.tn} · fn ${c.fn}`; }
+if (_q.has('mode') || _q.has('seed') || _q.has('source') || _q.has('mask') || _q.has('inj')) { $('modeRow').style.display = 'flex'; $('modeV').textContent = MODE + ' · seed ' + SEED + (TRACK_MODE ? ' · track' : '') + (MASK ? ' · sim masked' : '') + (INJ_FAST ? ' · inj fast' : ''); }
+if (TRACK_MODE) log('Detection source: CAM 1 tracker (YOLO + IoU). Simulator state is not read by the engine.');
+if (MASK) log('Simulator ground truth masked for this run.');
+$('bExp').onclick = () => exportMetrics();
 
 const params = new URLSearchParams(location.search);
-let autoDone = false;
+let autoDone = false, metricsExported = false;
 if (params.has('cam')) { fullCam = true; document.body.classList.add('fullcam'); $('bCam').textContent = 'Back to 3D view'; }
 /* deterministic pre-roll for headless verification: ?preroll=45&auto=inject */
 if (params.has('preroll')) {
@@ -942,11 +1175,36 @@ async function genMain() {
   document.body.innerHTML = '<pre>GEN_DONE ' + frames.length + '</pre>';
 }
 
+/* BENCH mode: ?bench=1&mode=A|B|C&seed=N&dur=300 — matched-seed run, exports metrics */
+function benchMain() {
+  const dur = parseFloat(params.get('dur') || '300');
+  const DT = 1 / 30;
+  resetSim(); resetMetrics();
+  let i = 0, injDone = false;
+  const steps = Math.round(dur / DT);
+  function chunk() {
+    const end = Math.min(steps, i + 450);
+    for (; i < end; i++) {
+      t = i * DT;
+      if (t > 60 && !injDone) { injDone = true; injectWaiters(); }        // identical scenario in every mode
+      if (MODE !== 'A' && inc && !inc.confirmed && t - inc.t0 > 2) confirmIncident(true);
+      if (MODE !== 'A' && inc && inc.confirmed && warden.state === 'idle' && t - inc.t0 > 4) dispatchWarden(true);
+      demand(DT); decide(DT); integrate(eb, DT); integrate(wb, DT); stepPeds(DT); cull();
+      const S = engine(DT); stepWarden(DT, S); metricsTick(DT, S);
+    }
+    if (i < steps) { requestAnimationFrame(chunk); return; }
+    const m = exportMetrics();
+    fetch(BASE + 'save?name=metrics_' + MODE + '_' + SEED + '.json', { method: 'PUT', body: JSON.stringify(m) }).catch(() => { });
+  }
+  requestAnimationFrame(chunk);
+}
+
 function mainLoop(now) {
   const dt = Math.min(.05, (now - prev) / 1000); prev = now; t += dt;
   if (params.has('auto') && t > 8 && !autoDone) { autoDone = true; injectWaiters(); }
   demand(dt); decide(dt); integrate(eb, dt); integrate(wb, dt); stepPeds(dt); cull();
-  S = engine(dt); stepWarden(dt, S); stepPackets(dt);
+  S = engine(dt); stepWarden(dt, S); stepPackets(dt); metricsTick(dt, S);
+  if (params.has('export') && !metricsExported && t >= parseFloat(params.get('at') || '120')) { metricsExported = true; exportMetrics(); }
   metaT += dt; if (metaT > .7) { metaT = 0; [0, 1].forEach(i => sendPacket([camPt(i), CELL, EDGE], 0x22d3ee, 's', net === '5G' ? .7 : 1.0)); }
   hudT += dt; if (hudT > .12) { hudT = 0; hud(S); }
   controls.update();
@@ -962,7 +1220,8 @@ function mainLoop(now) {
     renderer.setViewport(0, 0, innerWidth, innerHeight);
   }
 }
-if (params.has('gen')) genMain();
+if (params.has('bench')) benchMain();
+else if (params.has('gen')) genMain();
 else if (params.has('lab')) labMain();
 else renderer.setAnimationLoop(mainLoop);
 </script>
