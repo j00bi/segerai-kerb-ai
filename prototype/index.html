@@ -64,6 +64,15 @@
   .embed #hint,.embed #legend{display:none}
   .dev{border-top:1px solid #334155;padding:5px 0;font-size:11.5px}
   .dev:first-of-type{border-top:0}
+  #autoBar{position:absolute;top:8px;left:50%;transform:translateX(-50%);z-index:9;display:flex;flex-direction:column;align-items:center;gap:5px;pointer-events:none}
+  #autoBanner{background:#7c3aed;color:#fff;font:700 12px system-ui;padding:5px 12px;border-radius:6px;letter-spacing:.04em}
+  #autoSteps{display:flex;gap:4px}
+  #autoSteps span{font:600 10.5px system-ui;padding:4px 7px;border-radius:5px;background:#1e293be6;color:#64748b;border:1px solid #334155}
+  #autoSteps span.done{color:#cbd5e1;border-color:#475569}
+  #autoSteps span.now{background:#f59e0b;color:#1c1917;border-color:#f59e0b}
+  #autoTime{font:11px ui-monospace,monospace;color:#94a3b8;background:#0f172acc;padding:2px 8px;border-radius:5px}
+  #autoSummary{display:none;position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:11;width:520px;font-size:14px;line-height:1.5}
+  #autoSummary h3{font-size:20px;margin-bottom:8px}
   body.fullcam #yolo{right:0;bottom:0;width:100vw;height:100vh;border-radius:0}
   body.fullcam #yoloCap{left:12px;right:auto;bottom:12px;top:auto;font-size:13px}
 </style>
@@ -181,6 +190,13 @@
 </div>
 
 <div id="hint">Drag to rotate · scroll to zoom · H side panel · N network · traffic simulated</div>
+<div id="autoBar" style="display:none">
+  <div id="autoBanner">AUTO DEMO · operator actions scripted</div>
+  <div id="autoSteps"></div>
+  <div id="autoTime">0 s</div>
+</div>
+<div id="autoSummary" class="panel" style="display:none"></div>
+<div class="panel" id="perf" style="display:none;position:absolute;left:10px;bottom:40px;z-index:8;font-size:11px;min-width:330px">perf</div>
 <div class="panel" id="shiftBox" style="display:none;position:absolute;left:14px;bottom:40px;z-index:7;min-width:300px;font-size:12px">
   <h4 id="shiftTitle">8-hour shift</h4>
   <div id="shiftBody">-</div>
@@ -190,6 +206,7 @@
 <div id="yoloCap">CAM 1 · waiting for yolo-host…</div>
 
 <script type="module">
+const params = new URLSearchParams(location.search);
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
@@ -202,28 +219,29 @@ const BASE = resolveBase();
 
 /* ============ run modes + seeded RNG ============ */
 /* A = no alerts, no warden intervention; B = reactive (today); C = predictive placeholder (same as B, tagged) */
-const _q = new URLSearchParams(location.search);
-const MODE = (_q.get('mode') || 'B').toUpperCase();
+const MODE = (params.get('mode') || 'B').toUpperCase();
 /* stage preset: camera path, fixed seed, frozen threshold, no simulator truth on screen */
-const STAGE = _q.get('stage') === '1';
-const ETA_ACTIVE = STAGE || _q.get('eta') === '1';   // bus-due countdown (20 s/120 s policy unchanged)
-const NODET = _q.get('nodet') === '1' || _q.has('split');   // split-screen: one detector budget, none in panels
-const EMBED = _q.get('embed') === '1';
-const CAM2 = _q.get('cam2') === '1';
-const PROBE = _q.get('probe') === '1';
-const SOURCE = STAGE ? 'track' : (_q.get('source') || 'sim').toLowerCase();
+const STAGE = params.get('stage') === '1';
+const ETA_ACTIVE = STAGE || params.get('eta') === '1';   // bus-due countdown (20 s/120 s policy unchanged)
+const NODET = params.get('nodet') === '1' || params.get('split') !== null;   // split-screen: one detector budget, none in panels
+const EMBED = params.get('embed') === '1';
+const CAM2 = params.get('cam2') === '1';
+const PROBE = params.get('probe') === '1';
+const PERF = params.get('perf') === '1';
+const AUTO = params.get('auto') === '1';
+const SOURCE = STAGE ? 'track' : (params.get('source') || 'sim').toLowerCase();
 const TRACK_MODE = SOURCE === 'track';
-const MASK = _q.get('mask') === '1';     // poison sim-derived signals (proof harness)
-const INJ_FAST = _q.get('inj') === 'fast';   // demo pacing lever: pre-seed injected dwell
+const MASK = params.get('mask') === '1';     // poison sim-derived signals (proof harness)
+const INJ_FAST = params.get('inj') === 'fast';   // demo pacing lever: pre-seed injected dwell
 /* scripted one-bus replay (instrumentation only; no intervention) */
-const SCRIPT = _q.has('script') || _q.has('test');
-const TEST = (_q.get('test') || '').toLowerCase();
-const SCRIPT_CAUSE = TEST === 'nogap' ? 'nogap' : ((_q.get('cause') || 'blocked').toLowerCase());
-const HOLD_WHEN = (_q.get('hold') || '').toLowerCase();   // early | late (test hook; UI button stays gated)
-const COMPARE = _q.get('compare') === 'hold';
-let forceOcclude = _q.get('occlude') === '1';             // force a lost/occluded person for testing
-const SEED = STAGE ? (_q.has('seed') ? (parseInt(_q.get('seed'), 10) >>> 0) : 7)
-  : (_q.has('seed') ? (parseInt(_q.get('seed'), 10) >>> 0) : ((Date.now() >>> 0) % 1000000007));
+const SCRIPT = params.get('script') !== null || params.get('test') !== null;
+const TEST = (params.get('test') || '').toLowerCase();
+const SCRIPT_CAUSE = TEST === 'nogap' ? 'nogap' : ((params.get('cause') || 'blocked').toLowerCase());
+const HOLD_WHEN = (params.get('hold') || '').toLowerCase();   // early | late (test hook; UI button stays gated)
+const COMPARE = params.get('compare') === 'hold';
+let forceOcclude = params.get('occlude') === '1';             // force a lost/occluded person for testing
+const SEED = STAGE ? (params.get('seed') !== null ? (parseInt(params.get('seed'), 10) >>> 0) : 7)
+  : (params.get('seed') !== null ? (parseInt(params.get('seed'), 10) >>> 0) : ((Date.now() >>> 0) % 1000000007));
 function mulberry32(a) {
   return function () {
     a |= 0; a = a + 0x6D2B79F5 | 0;
@@ -252,7 +270,7 @@ function log(m) {
 }
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(devicePixelRatio); renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5)); renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0f172a);
@@ -339,10 +357,12 @@ cctvCam.position.set(CAMS[0].x - 9, 7.2, CAMS[0].z + 1.6);
 cctvCam.lookAt(6, 0.5, 3.4);
 
 /* ============ camera feed + YOLO adapter (the seam) ============ */
-const CAP_W = 640, CAP_H = 360;
+const CAPQ = (params.get('capq') || 'high').toLowerCase();
+const CAP_W = CAPQ === 'low' ? 480 : 640, CAP_H = CAPQ === 'low' ? 270 : 360;
+const DET_W = 480, DET_H = 270;
 const capCanvas = document.createElement('canvas');
-capCanvas.width = CAP_W; capCanvas.height = CAP_H;
-const capRenderer = new THREE.WebGLRenderer({ canvas: capCanvas, antialias: true, preserveDrawingBuffer: true });capRenderer.setPixelRatio(1); capRenderer.setSize(CAP_W, CAP_H);
+capCanvas.width = DET_W; capCanvas.height = DET_H;
+const capCtx = capCanvas.getContext('2d');
 let cam2Renderer = null, cam2Cam = null, cam2Det = 0, cam2Busy = false, cam2T = 0, cam2Streak = 0;
 if (CAM2) {
   cam2Renderer = new THREE.WebGLRenderer({ antialias: false });
@@ -374,12 +394,26 @@ async function cam2Tick() {
 }
 const yoloCanvas = $('yolo'), yoloCtx = yoloCanvas.getContext('2d');
 let fullCam = false;
-function renderCCTV(r, w, h) {
+let perfMain = 0, perfCap = 0, perfDetN = 0, perfDetMs = 0, perfFrames = [], perfT = 0, capT = 0, pipT = 0;
+function displayCCTV(w, h) {
   const old = cctvCam.aspect; cctvCam.aspect = w / h; cctvCam.updateProjectionMatrix();
   LABELS.forEach(l => l.visible = false);
-  r.render(scene, cctvCam);
+  renderer.render(scene, cctvCam);
   LABELS.forEach(l => l.visible = true);
   cctvCam.aspect = old; cctvCam.updateProjectionMatrix();
+}
+function renderCCTV() {
+  const pr = renderer.getPixelRatio();
+  const t0 = performance.now();
+  renderer.setScissorTest(true);
+  renderer.setViewport(0, 0, CAP_W, CAP_H);
+  renderer.setScissor(0, 0, CAP_W, CAP_H);
+  displayCCTV(CAP_W, CAP_H);
+  const c = renderer.domElement;
+  capCtx.drawImage(c, 0, c.height - CAP_H * pr, CAP_W * pr, CAP_H * pr, 0, 0, DET_W, DET_H);
+  renderer.setScissorTest(false);
+  renderer.setViewport(0, 0, innerWidth, innerHeight);
+  perfCap = performance.now() - t0;
 }
 
 /* ============ Phase 2: tracker (camera-derived only) ============ */
@@ -425,10 +459,10 @@ function updateTracks(dets, now) {
 }
 /* world zone rectangles -> CAM 1 pixels, same projection as the ?gen labels */
 const projCam = cctvCam.clone();
-projCam.aspect = CAP_W / CAP_H; projCam.updateProjectionMatrix(); projCam.updateMatrixWorld(true);
+projCam.aspect = DET_W / DET_H; projCam.updateProjectionMatrix(); projCam.updateMatrixWorld(true);
 function worldToPx(x, z) {
   const v = new THREE.Vector3(x, 0.1, z).project(projCam);
-  return [(v.x * .5 + .5) * CAP_W, (-v.y * .5 + .5) * CAP_H];
+  return [(v.x * .5 + .5) * DET_W, (-v.y * .5 + .5) * DET_H];
 }
 const rectPx = (x0, x1, z0, z1) => [[x0, z0], [x1, z0], [x1, z1], [x0, z1]].map(([x, z]) => worldToPx(x, z));
 const ZQ = {
@@ -604,9 +638,11 @@ function auditPedExit(p) {
 }
 function drawYolo(j) {
   const cw = yoloCanvas.clientWidth, ch = yoloCanvas.clientHeight;
-  yoloCanvas.width = cw; yoloCanvas.height = ch;
+  const pr = Math.min(devicePixelRatio || 1, 2);
+  yoloCanvas.width = Math.round(cw * pr); yoloCanvas.height = Math.round(ch * pr);
+  yoloCtx.setTransform(pr, 0, 0, pr, 0, 0);
   yoloCtx.clearRect(0, 0, cw, ch);
-  const sx = cw / CAP_W, sy = ch / CAP_H;
+  const sx = cw / DET_W, sy = ch / DET_H;
   yoloCtx.lineWidth = 2; yoloCtx.font = 'bold 12px ui-monospace,monospace';
   for (const d of j.detections) {
     const [x1, y1, x2, y2] = d.box;
@@ -634,12 +670,14 @@ async function yoloTick() {
   if (NODET || PROBE) return;
   if (yoloBusy) return; yoloBusy = true;
   try {
-    renderCCTV(capRenderer, CAP_W, CAP_H);
+    renderCCTV();
     const blob = await new Promise(res => capCanvas.toBlob(res, 'image/jpeg', 0.8));
     const fd = new FormData(); fd.append('file', blob, 'frame.jpg');
     const r = await fetch(BASE + 'yolo', { method: 'POST', body: fd });
     if (!r.ok) throw new Error('yolo ' + r.status);
     const j = await r.json();
+    perfDetN = j.count || 0; perfDetMs = j.infer_ms || 0;
+    perfFrames.push(performance.now()); if (perfFrames.length > 300) perfFrames.shift();
     updateTracks(j.detections, t);
     drawYolo(j);
   } catch (e) {
@@ -647,7 +685,7 @@ async function yoloTick() {
     $('ycap').textContent = 'offline';
   } finally { yoloBusy = false; }
 }
-setInterval(yoloTick, 600);   // ~47 ms/frame on CPU after warm-up
+/* capture is driven by the animation loops at 2 Hz, not a timer */
 $('bCam').onclick = () => {
   fullCam = !fullCam;
   document.body.classList.toggle('fullcam', fullCam);
@@ -1445,6 +1483,7 @@ function hud(s) {
     <div style="margin-top:4px"><b>Where:</b> Gate A kerb, eastbound kerb lane (${span})</div>
     <div><b>Source:</b> ${s.source === 'track' ? 'CAM 1 tracker · YOLO detections + IoU tracks' : 'simulator ground truth'}</div>
     ${inc.kind === 'breakdown' ? '<div><b>Priority:</b> P1 · bus breakdown (not a kerb obstruction)</div>' : ''}
+    ${AUTO && inc && !inc.confirmed ? '<div><b>Gate:</b> human confirm required</div>' : ''}
     ${inc.kind === 'bus_due' ? '<div><b>Trigger:</b> bus due in ≤ 40 s while the bay mouth is held</div>' : ''}
     ${s.decision ? `<div><b>Bus decision:</b> ${s.decision.cause} · free gap ${s.decision.free_gap_m} m · approach ${s.decision.bus_speed} m/s · decided ${s.decision.sim_s | 0} s</div>` : ''}
     ${s.risk ? (STAGE
@@ -1557,10 +1596,83 @@ function setNet(m) { net = m; $('m5').className = m === '5G' ? 'b-blue on' : 'b-
 $('m5').onclick = () => setNet('5G'); $('m4').onclick = () => setNet('4G');
 
 /* ============ loop ============ */
+function updatePerf() {
+  const el = $('perf'); if (!el) return;
+  const fpm = perfFrames.filter(x => performance.now() - x < 60000).length;
+  el.textContent = `fps ${window.KERB_FPS || 0} · main ${perfMain.toFixed(1)} ms · cap ${perfCap.toFixed(1)} ms · det ${perfDetN} · det ${perfDetMs} ms · ${fpm} frames/min`;
+}
+if (PERF) $('perf').style.display = 'block';
+
+const AUTO_STEPS = ['WATCH', 'INCIDENT', 'GATE', 'DISPATCH', 'HOLD', 'CLEARED', 'SUMMARY'];
+let autoPaused = false, autoHad = false, autoClosedAt = null, autoSummaryShown = false;
+let autoAct = { conf: false, disp: false, held: false, tow: false, reopen: false };
+function autoStepIndex() {
+  if (autoSummaryShown) return 6;
+  if (!inc && autoClosedAt !== null) return 5;
+  if (autoAct.held) return 4;
+  if (autoAct.disp || (inc && inc.confirmed)) return 3;
+  if (inc) return 2;
+  return autoHad ? 1 : 0;
+}
+function updateAutoBar() {
+  const cur = autoStepIndex();
+  const wrap = $('autoSteps'); if (!wrap) return;
+  if (!wrap.childElementCount) wrap.innerHTML = AUTO_STEPS.map(s => `<span>${s}</span>`).join('');
+  [...wrap.children].forEach((el, i) => { el.className = i === cur ? 'now' : i < cur ? 'done' : ''; });
+  $('autoTime').textContent = `${(t * TS).toFixed(0)} s sim · ${autoPaused ? 'PAUSED' : 'running'}`;
+}
+function showAutoSummary() {
+  autoSummaryShown = true;
+  const m = metricsSummary();
+  const ttv = m.time_to_verify_s && m.time_to_verify_s.length ? (m.time_to_verify_s.reduce((a, b) => a + b, 0) / m.time_to_verify_s.length) : null;
+  $('autoSummary').style.display = 'block';
+  $('autoSummary').innerHTML = `<h3>AUTO DEMO · summary</h3>
+    <div>Incidents raised: <b>${m.incidents}</b> · confirmed: <b>${m.verified}</b></div>
+    <div>Obstruction: <b>${m.obstruction_s.toFixed(0)} s</b> · exposure: <b>${m.ped_exposure_person_s.toFixed(1)} person-s</b></div>
+    <div>Bus delay: <b>${m.bus_delay_s.toFixed(0)} s</b> · time-to-verify: <b>${ttv == null ? '—' : ttv.toFixed(1) + ' s'}</b></div>
+    <div class="muted" style="margin-top:6px">Operator actions were scripted; the human gate was exercised, not bypassed. Traffic simulated.</div>`;
+  log(`[auto] operator summary · obstruction ${m.obstruction_s.toFixed(0)} s · exposure ${m.ped_exposure_person_s.toFixed(1)} person-s · bus delay ${m.bus_delay_s.toFixed(0)} s`);
+}
+function autoTick() {
+  if (autoPaused) return;
+  if (inc) autoHad = true;
+  if (inc && !inc.confirmed && !autoAct.conf && t - inc.t0 > 2) {
+    if (!$('bConf').disabled) $('bConf').click(); else confirmIncident(false);
+    autoAct.conf = true; log(`[auto] operator confirmed incident #${inc.id} (human gate)`);
+  }
+  if (inc && inc.confirmed && !autoAct.disp && warden.state === 'idle' && t - inc.t0 > 3) {
+    if (!$('bDisp').disabled) $('bDisp').click(); else dispatchWarden(false);
+    autoAct.disp = true; log('[auto] operator dispatched warden');
+  }
+  if (inc && !autoAct.held) {
+    const bus = eb.find(v => v.intent === 'bus');
+    if (bus && ['approach', 'inlane', 'toKerb'].includes(bus.phase) && !$('bHold').disabled) {
+      $('bHold').click(); autoAct.held = true; log('[auto] operator held unloading before doors');
+    }
+  }
+  if (inc && autoAct.disp && !autoAct.tow && t - inc.t0 > 4) {
+    $('bTow').click(); autoAct.tow = true; log('[auto] operator requested tow');
+  }
+  if (inc && autoAct.tow && !autoAct.reopen && t - inc.t0 > 6) {
+    $('bReop').click(); autoAct.reopen = true; log('[auto] operator reopened lane');
+  }
+  if (!inc && autoHad && autoClosedAt === null) {
+    autoClosedAt = t; log('[auto] operator flow complete — incident cleared');
+  }
+  if (!inc && autoClosedAt !== null && !autoSummaryShown && t - autoClosedAt > 2) showAutoSummary();
+}
+if (AUTO) {
+  $('autoBar').style.display = 'flex';
+  updateAutoBar();
+  addEventListener('keydown', e => {
+    if (e.code === 'Space') { e.preventDefault(); autoPaused = !autoPaused; log(`[auto] operator ${autoPaused ? 'paused' : 'resumed'} the run`); updateAutoBar(); }
+  });
+}
+
 let metaT = 0, prev = performance.now(); let S = null;
 log('Baseline: normal flow at the Gate A kerb. CAM events stream over 4G or 5G; 5G matters for the evidence clip and uncabled live streams.');
 if (VERIFIER) { const c = VERIFIER.confusion; $('cm').innerHTML = `logistic gate · θ=${VERIFIER.theta} · F1=${VERIFIER.f1} (test n=${VERIFIER.n_test})<br>tp ${c.tp} · fp ${c.fp} · tn ${c.tn} · fn ${c.fn}`; }
-if (_q.has('mode') || _q.has('seed') || _q.has('source') || _q.has('mask') || _q.has('inj')) { $('modeRow').style.display = 'flex'; $('modeV').textContent = MODE + ' · seed ' + SEED + (TRACK_MODE ? ' · track' : '') + (MASK ? ' · sim masked' : '') + (INJ_FAST ? ' · inj fast' : ''); }
+if (params.get('mode') !== null || params.get('seed') !== null || params.get('source') !== null || params.get('mask') !== null || params.get('inj') !== null) { $('modeRow').style.display = 'flex'; $('modeV').textContent = MODE + ' · seed ' + SEED + (TRACK_MODE ? ' · track' : '') + (MASK ? ' · sim masked' : '') + (INJ_FAST ? ' · inj fast' : ''); }
 if (TRACK_MODE) log('Detection source: CAM 1 tracker (YOLO + IoU). Simulator state is not read by the engine.');
 if (MASK) log('Simulator ground truth masked for this run.');
 $('bExp').onclick = () => exportMetrics();
@@ -1616,15 +1728,14 @@ function setHud(collapsed, save) {
 try { if (localStorage.getItem(HUD_KEY) === '1') setHud(true, false); } catch { }
 $('hudToggle').onclick = () => setHud(!document.body.classList.contains('hud-collapsed'), true);
 
-const params = new URLSearchParams(location.search);
 let autoDone = false, metricsExported = false;
-if (params.has('cam')) { fullCam = true; document.body.classList.add('fullcam'); $('bCam').textContent = 'Back to 3D view'; }
+if (params.get('cam') !== null) { fullCam = true; document.body.classList.add('fullcam'); $('bCam').textContent = 'Back to 3D view'; }
 /* deterministic pre-roll for headless verification: ?preroll=45&auto=inject */
-if (params.has('preroll')) {
+if (params.get('preroll') !== null) {
   const N = parseFloat(params.get('preroll') || '40');
   for (let ts = 0; ts < N; ts += 1 / 30) {
     t = ts;
-    if (params.has('auto') && t > 8 && !autoDone) { autoDone = true; injectWaiters(); }
+    if (params.get('auto') !== null && t > 8 && !autoDone) { autoDone = true; injectWaiters(); }
     demand(1 / 30); decide(1 / 30); integrate(eb, 1 / 30); integrate(wb, 1 / 30); stepPeds(1 / 30); cull();
     const S = engine(1 / 30); stepWarden(1 / 30, S);
     if (Math.abs(ts % 0.5) < 1 / 60) hud(S);
@@ -1699,7 +1810,7 @@ async function genMain() {
     engine(1 / 30);
     if (ts - lastCap < 1.2) continue;
     lastCap = ts;
-    renderCCTV(capRenderer, CAP_W, CAP_H);
+    renderCCTV();
     const labels = [];
     for (const v of eb.concat(wb)) {
       const bb = new THREE.Box3().setFromObject(v.g);
@@ -1707,15 +1818,15 @@ async function genMain() {
       for (const px of [bb.min.x, bb.max.x]) for (const py of [bb.min.y, bb.max.y]) for (const pz of [bb.min.z, bb.max.z]) {
         v3.set(px, py, pz).project(cctvCam);
         if (v3.z < -1 || v3.z > 1) { ok = false; }
-        pts.push([(v3.x * .5 + .5) * CAP_W, (-v3.y * .5 + .5) * CAP_H]);
+        pts.push([(v3.x * .5 + .5) * DET_W, (-v3.y * .5 + .5) * DET_H]);
       }
       if (!ok) continue;
       const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
-      const x1 = Math.max(0, Math.min(...xs)), x2 = Math.min(CAP_W, Math.max(...xs));
-      const y1 = Math.max(0, Math.min(...ys)), y2 = Math.min(CAP_H, Math.max(...ys));
+      const x1 = Math.max(0, Math.min(...xs)), x2 = Math.min(DET_W, Math.max(...xs));
+      const y1 = Math.max(0, Math.min(...ys)), y2 = Math.min(DET_H, Math.max(...ys));
       if (x2 - x1 < 12 || y2 - y1 < 10) continue;
       const cls = v.type === 'bus' ? 1 : 0;
-      labels.push(`${cls} ${((x1 + x2) / 2 / CAP_W).toFixed(4)} ${((y1 + y2) / 2 / CAP_H).toFixed(4)} ${((x2 - x1) / CAP_W).toFixed(4)} ${((y2 - y1) / CAP_H).toFixed(4)}`);
+      labels.push(`${cls} ${((x1 + x2) / 2 / DET_W).toFixed(4)} ${((y1 + y2) / 2 / DET_H).toFixed(4)} ${((x2 - x1) / DET_W).toFixed(4)} ${((y2 - y1) / DET_H).toFixed(4)}`);
     }
     frames.push({ img: capCanvas.toDataURL('image/jpeg', 0.85), labels });
   }
@@ -2014,13 +2125,16 @@ function scriptMain() {
   scriptSetup();
   let last = performance.now();
   function frame(now) {
-    const dt = Math.min(.05, (now - last) / 1000); last = now; t += dt;
+    const dt = Math.min(.1, (now - last) / 1000); last = now; t += dt;
+    capT += dt;
+    if (capT >= .5) { capT = 0; if (!yoloBusy) yoloTick(); }
     demand(dt); decide(dt); integrate(eb, dt); integrate(wb, dt); stepPeds(dt); cull();
     const S = engine(dt); stepWarden(dt, S); metricsTick(dt, S); pedAudit(dt, S);
     scriptTick(S);
     hudT += dt; if (hudT > .12) { hudT = 0; hud(S); }
     renderer.render(scene, cam);
     cam2Frame(dt);
+    if (PERF) { perfT += dt; if (perfT > .5) { perfT = 0; updatePerf(); } }
     if (!window.KERB_REPLAY.done && t < 120) requestAnimationFrame(frame);
     else if (!window.KERB_REPLAY.done) { window.KERB_REPLAY.done = true; window.KERB_REPLAY.timeout = true; }
   }
@@ -2032,7 +2146,7 @@ function runScriptOnce(hold) {
   BENCH = true;                        // matched-pair export keeps the published pre-alighting scenario
   resetSim(); resetMetrics();
   Object.assign(SCRIPT_ST, { approached: false, warning: false, stopped: false, doors: false, pax: false, operator: false, warnT: null, doorT: null, paxT: null, holdTried: false, occ: false, stoppedCar: false, movingCar: false, urgent: false });
-  forceOcclude = _q.get('occlude') === '1';
+  forceOcclude = params.get('occlude') === '1';
   scriptSetup();
   const checksum = eb.map(v => `${v.type || 'car'}:${v.x.toFixed(2)}:${v.z.toFixed(1)}`).join('|') + ':' + SEED;
   const DT = 1 / 30;
@@ -2071,35 +2185,48 @@ let fpsN = 0, fpsT = performance.now();
 function mainLoop(now) {
   fpsN++;
   if (now - fpsT > 1000) { window.KERB_FPS = +(fpsN * 1000 / (now - fpsT)).toFixed(1); fpsN = 0; fpsT = now; }
-  const dt = Math.min(.05, (now - prev) / 1000); prev = now; t += dt;
-  if (params.has('auto') && t > 8 && !autoDone) { autoDone = true; injectWaiters(); }
-  demand(dt); decide(dt); integrate(eb, dt); integrate(wb, dt); stepPeds(dt); cull();
-  S = engine(dt); stepWarden(dt, S); stepPackets(dt); metricsTick(dt, S); pedAudit(dt, S);
-  if (params.has('export') && !metricsExported && t >= parseFloat(params.get('at') || '120')) { metricsExported = true; exportMetrics(); }
+  const dt = Math.min(.1, (now - prev) / 1000); prev = now;
+  if (!(AUTO && autoPaused)) {
+    t += dt;
+    if (params.get('auto') !== null && t > 8 && !autoDone) { autoDone = true; injectWaiters(); }
+    demand(dt); decide(dt); integrate(eb, dt); integrate(wb, dt); stepPeds(dt); cull();
+    S = engine(dt); stepWarden(dt, S); stepPackets(dt); metricsTick(dt, S); pedAudit(dt, S);
+    if (AUTO) autoTick();
+  }
+  if (params.get('export') !== null && !metricsExported && t >= parseFloat(params.get('at') || '120')) { metricsExported = true; exportMetrics(); }
   metaT += dt; if (metaT > .7) { metaT = 0; [0, 1].forEach(i => sendPacket([camPt(i), CELL, EDGE], 0x22d3ee, 's', net === '5G' ? .7 : 1.0)); }
-  hudT += dt; if (hudT > .12) { hudT = 0; hud(S); }
+  hudT += dt; if (hudT > .12) { hudT = 0; hud(S); if (AUTO) updateAutoBar(); }
   controls.update();
-  if (fullCam) renderCCTV(renderer, innerWidth, innerHeight);
+  capT += dt;
+  if (capT >= .5) { capT = 0; if (!yoloBusy) yoloTick(); }
+  const rm0 = performance.now();
+  if (fullCam) displayCCTV(innerWidth, innerHeight);
   else {
     renderer.render(scene, cam);
     cam2Frame(dt);
-    const pw = Math.round(innerWidth * 0.28), ph = Math.round(pw * 9 / 16);
-    renderer.setScissorTest(true);
-    renderer.setViewport(innerWidth - pw - 12, 12, pw, ph);
-    renderer.setScissor(innerWidth - pw - 12, 12, pw, ph);
-    renderCCTV(renderer, pw, ph);
-    renderer.setScissorTest(false);
-    renderer.setViewport(0, 0, innerWidth, innerHeight);
+    pipT += dt;
+    if (pipT > .1) {
+      pipT = 0;
+      const pw = Math.round(innerWidth * 0.28), ph = Math.round(pw * 9 / 16);
+      renderer.setScissorTest(true);
+      renderer.setViewport(innerWidth - pw - 12, 12, pw, ph);
+      renderer.setScissor(innerWidth - pw - 12, 12, pw, ph);
+      displayCCTV(pw, ph);
+      renderer.setScissorTest(false);
+      renderer.setViewport(0, 0, innerWidth, innerHeight);
+    }
   }
+  perfMain = performance.now() - rm0;
+  if (PERF) { perfT += dt; if (perfT > .5) { perfT = 0; updatePerf(); } }
 }
-if (params.has('probe')) probeMain();
-else if (params.has('split')) splitRecorded();
-else if (params.has('shift')) shiftMain();
+if (params.get('probe') !== null) probeMain();
+else if (params.get('split') !== null) splitRecorded();
+else if (params.get('shift') !== null) shiftMain();
 else if (COMPARE) compareMain();
 else if (SCRIPT) scriptMain();
-else if (params.has('bench')) benchMain();
-else if (params.has('gen')) genMain();
-else if (params.has('lab')) labMain();
+else if (params.get('bench') !== null) benchMain();
+else if (params.get('gen') !== null) genMain();
+else if (params.get('lab') !== null) labMain();
 else renderer.setAnimationLoop(mainLoop);
 </script>
 </body>

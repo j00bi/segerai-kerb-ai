@@ -44,6 +44,18 @@ one at all, which proves the mask works.
 
 ---
 
+## Reading the demo
+
+The left HUD is the live state (clock, long waiters, detector output, bus/doors, exposure,
+advisory sign). The incident card holds the cause, evidence, deadline bar and human gate.
+Three device panels (warden phone, entrance sign, driver tablet) mirror the same incident.
+The network table is modelled, not measured; only camera events are link-agnostic.
+Log prefixes mark incident (🔴/🟠/🚨), bus (🚌/🧭), action (🚧/🚛/📞/⏸️) and clearance (✅).
+States are `WATCH` → `INCIDENT` → `CRITICAL` → `RECOVERED`; the sign waits for a human.
+Full parameter table and screen guide: [docs/DEMO.md](docs/DEMO.md).
+
+---
+
 ## Run it locally
 
 ```bash
