@@ -58,6 +58,11 @@
   <div class="row"><span>Model score</span><span id="ms">-</span></div>
   <div class="row"><span>YOLO (CAM 1)</span><span id="ycap">-</span></div>
   <div class="row"><span>Bus</span><span id="bs">-</span></div>
+  <div class="row"><span>Doors / bay</span><span id="doors">-</span></div>
+  <div class="row"><span>Exposure · conflict</span><span id="risk">-</span></div>
+  <div class="row"><span>Visibility</span><span id="vis">-</span></div>
+  <div class="row"><span>Bus stop cause</span><span id="bcause">-</span></div>
+  <div class="row"><span>Recommended</span><span id="rec">-</span></div>
   <div class="row"><span>Passengers on carriageway</span><span id="pr">0</span></div>
   <div class="row"><span>Advisory sign</span><span id="sg">OFF</span></div>
   <div class="row" id="modeRow" style="display:none"><span>Run mode</span><span id="modeV">-</span></div>
@@ -84,6 +89,7 @@
       <button id="bBarr" class="b-pur" disabled>Close Gate A barrier</button>
       <button id="bOps" class="b-blue" disabled>Notify ops desk</button>
       <button id="bReop" class="b-green" disabled>Reopen lane</button>
+      <button id="bHold" class="b-pur" disabled>Hold bus unloading (sim mechanic)</button>
     </div>
     <h4 style="margin-top:8px">Incident history</h4>
     <div id="hist" class="muted">none</div>
@@ -131,6 +137,13 @@ const SOURCE = (_q.get('source') || 'sim').toLowerCase();
 const TRACK_MODE = SOURCE === 'track';
 const MASK = _q.get('mask') === '1';     // poison sim-derived signals (proof harness)
 const INJ_FAST = _q.get('inj') === 'fast';   // demo pacing lever: pre-seed injected dwell
+/* scripted one-bus replay (instrumentation only; no intervention) */
+const SCRIPT = _q.has('script') || _q.has('test');
+const TEST = (_q.get('test') || '').toLowerCase();
+const SCRIPT_CAUSE = TEST === 'nogap' ? 'nogap' : ((_q.get('cause') || 'blocked').toLowerCase());
+const HOLD_WHEN = (_q.get('hold') || '').toLowerCase();   // early | late (test hook; UI button stays gated)
+const COMPARE = _q.get('compare') === 'hold';
+let forceOcclude = _q.get('occlude') === '1';             // force a lost/occluded person for testing
 const SEED = _q.has('seed') ? (parseInt(_q.get('seed'), 10) >>> 0) : ((Date.now() >>> 0) % 1000000007);
 function mulberry32(a) {
   return function () {
@@ -324,6 +337,10 @@ function trackFeatures() {
   let queueN = 0, busInLane = 0, dwellMax = 0, nLong = 0, mouthBlocked = false;
   for (const tr of TRACKS.values()) {
     if (!tr.confirmed) continue;
+    if (!tr._zoneChecked) {                    // centre vs ground-contact zone, once per track
+      tr._zoneChecked = true;
+      if (zoneOfPoint([tr.cx, tr.cy]) !== zoneOfPoint([tr.cx, tr.box[3]])) METRICS.zone_center_vs_ground_changes++;
+    }
     const dwell = tr.stillSince == null ? 0 : (now - tr.stillSince) * TS;
     const anchor = [tr.cx, tr.box[3]];                    // bottom-centre = ground contact
     const inK = inQuad(anchor, ZQ.kerb), inM = inQuad(anchor, ZQ.mouth);
@@ -344,6 +361,123 @@ function trackFeatures() {
   };
   window.KERB_TRACK_STATE = st;
   return st;
+}
+
+/* ============ bus decision + risk instrumentation ============ */
+const BUS_LEN = 5.2;
+function freeGapAtMouth(bus) {
+  const a = bus.x - 2, b = bus.x + 8;          // 10 m merge window ahead of the bus
+  const vs = eb.filter(o => o !== bus && occ(o).includes(0) && o.x + o.len / 2 > a && o.x - o.len / 2 < b)
+    .sort((p, q) => p.x - q.x);
+  let best = 0, prev = a;
+  for (const o of vs) {
+    best = Math.max(best, (o.x - o.len / 2) - prev);
+    prev = Math.max(prev, o.x + o.len / 2);
+  }
+  best = Math.max(best, b - prev);
+  return +Math.max(0, best).toFixed(2);
+}
+function classifyBusStop(v) {
+  if (TRACK_MODE) {                             // camera path: never read vehicle state
+    const d = { cause: 'unknown', source: 'scripted_sim', obstacle: null, free_gap_m: null, bus_speed: null, tick: +t.toFixed(2), sim_s: +(t * TS).toFixed(1) };
+    v.decision = d; window.KERB_BUS_DECISION = d;
+    return d;
+  }
+  const mouth = eb.filter(o => o !== v && occ(o).includes(0) && o.x > -6 && o.x < BAY0 + 2);
+  const stopped = mouth.filter(o => o.v < .5 && o.state !== 'leaving');
+  const gap = freeGapAtMouth(v);
+  let cause = 'unknown', obstacle = null;
+  if (stopped.length) {                       // mouth_blocked REQUIRES an occupying stopped vehicle
+    cause = 'mouth_blocked';
+    const o = stopped[0];
+    obstacle = { x: +o.x.toFixed(1), len: o.len, speed: +o.v.toFixed(2), kind: o.type || 'car' };
+  } else if (gap < BUS_LEN) {                 // mouth clear of stopped vehicles, but no usable gap
+    cause = 'no_gap';
+  }
+  const d = {
+    cause, obstacle, free_gap_m: gap, bus_speed: +v.v.toFixed(2), source: 'sim_truth',
+    gap_min_m: BUS_LEN, tick: +t.toFixed(2), sim_s: +(t * TS).toFixed(1),
+  };
+  v.decision = d; v.decidedAt = t;
+  METRICS.cause_counts[cause] = (METRICS.cause_counts[cause] || 0) + 1;
+  window.KERB_BUS_DECISION = d;
+  return d;
+}
+function busBoarding(v) {
+  if (!v) return null;
+  if (TRACK_MODE) return { doorState: 'unknown', position: 'unknown', source: 'unknown' };
+  const inBay = ['toBay', 'bayStop', 'exit'].includes(v.phase) && v.x > BAY0 - 1;
+  let doorState = 'closed';
+  if (v.phase === 'bayStop' || v.phase === 'inlaneStop' || v.phase === 'stuck') doorState = 'open';
+  else if (v.phase === 'inlane' && v.v < .1) doorState = 'opening';
+  return { doorState, position: inBay ? 'in-bay' : 'in-lane', source: 'sim_truth' };
+}
+function pedPathCrosses(p, zLine) {
+  const a = p.z - zLine, b = (p.tz != null ? p.tz : p.z) - zLine;
+  return a === 0 || b === 0 || a * b < 0;      // walking path crosses the vehicle's lane line
+}
+function riskState(S) {
+  const exposure = S.onRoad;
+  let conflict = false;
+  if (exposure > 0) {
+    outer:
+    for (const p of peds) {
+      if (!onCarriage(p)) continue;
+      for (const v of eb.concat(wb)) {
+        if (v.v < .5) continue;                       // stopped or parked cannot create a conflict
+        const d = (p.x - v.x) * v.dir;                // only what is ahead of the vehicle
+        if (d <= 0 || d > 12) continue;               // receding or beyond the horizon
+        if (Math.abs(p.z - v.z) < .95 || pedPathCrosses(p, v.z)) { conflict = true; break outer; }
+      }
+    }
+  }
+  let visibility = 'clear';
+  if (forceOcclude) visibility = 'limited';
+  else if (exposure > 0) {
+    let lost = 0;
+    for (const p of peds) {
+      if (!onCarriage(p)) continue;
+      const pt = worldToPx(p.x, p.z);                 // ground-contact projection
+      const seen = [...TRACKS.values()].some(tr => tr.confirmed && tr.label === 'person' &&
+        pt[0] >= tr.box[0] && pt[0] <= tr.box[2] && pt[1] >= tr.box[1] && pt[1] <= tr.box[3]);
+      if (!seen) lost++;
+    }
+    if (lost) visibility = 'limited';                 // no person track covers the ground point
+  }
+  const r = { exposure, conflict, visibility };
+  window.KERB_RISK = r;
+  return r;
+}
+function zoneOfPoint(pt) {
+  if (inQuad(pt, ZQ.kerb)) return 'kerb';
+  if (inQuad(pt, ZQ.mouth)) return 'mouth';
+  if (inQuad(pt, ZQ.queue)) return 'queue';
+  return 'outside';
+}
+function truthZone(p) {
+  if (p.x >= ZONE0 && p.x <= ZONE1 && p.z >= 2.7 && p.z <= 4.6) return 'kerb';
+  if (p.x >= -6 && p.x <= BAY0 + 2 && p.z >= 2.7 && p.z <= 4.6) return 'mouth';
+  return 'outside';
+}
+function pedAudit(dt, S) {
+  if (S.risk.visibility !== 'clear') METRICS.visibility_limited_seconds = +(METRICS.visibility_limited_seconds + dt * TS).toFixed(1);
+  for (const p of peds) {
+    if (p.kind !== 'busroad' || !onCarriage(p)) continue;
+    METRICS.pax_person_seconds_in_lane = +(METRICS.pax_person_seconds_in_lane + dt * TS).toFixed(1);
+    const pt = worldToPx(p.x, p.z);
+    const tr = [...TRACKS.values()].find(t => t.confirmed && t.label === 'person' &&
+      pt[0] >= t.box[0] && pt[0] <= t.box[2] && pt[1] >= t.box[1] && pt[1] <= t.box[3]);
+    if (tr) { p._seen = true; p._trk = tr; p._zoneCam = zoneOfPoint(pt); }
+    else if (p._seen) p._lost = true;
+    if (S.risk.conflict) p._conflict = true;
+  }
+}
+function auditPedExit(p) {
+  if (p.kind !== 'busroad') return;
+  if (!p._seen) METRICS.miss_visible_no_detection++;
+  else if (p._lost) METRICS.miss_detected_then_lost++;
+  else if (p._zoneCam && p._zoneCam !== truthZone(p)) METRICS.miss_wrong_zone++;
+  else if (!p._conflict) METRICS.miss_correct_zone_no_conflict_alert++;
 }
 function drawYolo(j) {
   const cw = yoloCanvas.clientWidth, ch = yoloCanvas.clientHeight;
@@ -591,7 +725,7 @@ function stepPeds(dt) {
     const p = peds[i];
     if (p.delay > 0) { p.delay -= dt; if (p.delay <= 0) p.g.visible = true; else continue; }
     const dx = p.tx - p.x, dz = p.tz - p.z, d = Math.hypot(dx, dz);
-    if (d < .15) { arrive(p); scene.remove(p.g); peds.splice(i, 1); continue; }
+    if (d < .15) { auditPedExit(p); arrive(p); scene.remove(p.g); peds.splice(i, 1); continue; }
     const sx = dx / d * p.speed * dt, sz = dz / d * p.speed * dt;
     const onSidewalk = p.z > 4.7 && p.z + sz > 4.7 && !(p.x > BAY0 && p.x < BAY1 && p.z < 6.9);
     if (onSidewalk || !blockedAt(p, p.x + sx, p.z + sz)) { p.x += sx; p.z += sz; p.wait = 0; }
@@ -620,6 +754,7 @@ function spawnPickup() {
 function spawnDropoff() { return addVeh(eb, { type: 'car', lane: 0, intent: 'dropoff', stopX: clamp(-10 + rand(-4, 4), -14, -6), zone0: ZONE0, leaveAfter: rand(2, 5) }); }
 
 function demand(dt) {
+  if (SCRIPT) return;                              // scripted replay spawns its own actors
   if (t >= nextArr) {
     arrivalCount++; lastArr = nextArr; nextArr += PERIOD; waveLogged = false;
     log(`🚆 Train arrived. Passengers heading to the kerb.`);
@@ -683,19 +818,22 @@ function busLogic(v, L, gap, dt) {
         const parkedNear = (a, b) => eb.some(o => o !== v && o.state === 'parked' && !o.gateB && o.x > a && o.x < b);
         const bayBusy = eb.some(o => o !== v && o.intent === 'bus' && occ(o).includes(2));
         const mouthBlocked = parkedNear(-4, BAY0 + 2);                 // waiting cars right at the bay entrance
+        if (mouthBlocked && !v.warned) v.warned = t;                   // first actionable signal while approaching
         v.wantMerge = !mouthBlocked && !bayBusy; v.mergeTo = 0;          // ask kerb-lane traffic for a gap
         if (v.wantMerge && v.x > -3 && v.x < 3 && !parkedNear(v.x - 5.6, v.x + 6) && safeChange(v, 0, eb)) {
           v.wantMerge = false; startChange(v, 2); v.phase = 'toBay'; v.stopX = 9.5;
         } else if (v.x >= 3 || (v.x > -4 && !v.wantMerge)) {
           v.wantMerge = false; v.phase = 'inlane'; v.stopX = Math.max(7, v.x + 1);
+          const dec = classifyBusStop(v);
           log(mouthBlocked ? '🚌 Bus bay entrance blocked by waiting cars. Bus is stopping in the traffic lane.' : bayBusy ? '🚌 Bay occupied by another bus. Stopping in the traffic lane.' : '🚌 Bus could not merge into the bay in time. Stopping in the traffic lane.');
+          log(`🧭 Bus stop cause: ${dec.cause} · gap ${dec.free_gap_m} m · approach ${dec.bus_speed} m/s`);
         }
       } break;
     case 'toKerb':
       if (!v.chg && v.x > BAY0 - .5) {
         if (!eb.some(o => o !== v && o.intent === 'bus' && occ(o).includes(2))) { startChange(v, 2); v.phase = 'toBay'; v.stopX = 9.5; }
         else { v.phase = 'go'; }
-      } else if (L && gap < 3 && L.v < .2 && L.state === 'parked') { v.phase = 'stuck'; v.stopT = 0; v.paxOut = false; log('🚌 Bus is stuck behind a waiting car before the bay.'); }
+      } else if (L && gap < 3 && L.v < .2 && L.state === 'parked') { v.phase = 'stuck'; v.stopT = 0; v.paxOut = false; classifyBusStop(v); log('🚌 Bus is stuck behind a waiting car before the bay.'); }
       break;
     case 'toBay':
       if (!v.chg && Math.abs(v.x - v.stopX) < .3 && v.v < .1) {
@@ -707,9 +845,14 @@ function busLogic(v, L, gap, dt) {
     case 'inlane':
       if (Math.abs(v.x - v.stopX) < .3 && v.v < .1) {
         v.phase = 'inlaneStop'; v.stopT = 0;
-        const n = 3 + (rnd() * 3 | 0);
-        for (let i = 0; i < n; i++) { const x = v.x - 1.8 + i * .9; addPed({ kind: 'busroad', bus: v, x, z: 2.6, tx: x + rand(-.4, .4), tz: 7.8, delay: i * .4 }); }
-        log(`⚠️ ${n} bus passengers stepping out onto the carriageway.`);
+        if (v.holdUnloading) {
+          METRICS.unloading_prevented = true;
+          log(`⏸️ Hold acknowledged, unloading held (lead ${((t - v.holdReqT) * TS).toFixed(1)} s).`);
+        } else {
+          const n = 3 + (rnd() * 3 | 0);
+          for (let i = 0; i < n; i++) { const x = v.x - 1.8 + i * .9; addPed({ kind: 'busroad', bus: v, x, z: 8.2, tx: x + rand(-.4, .4), tz: 2.8, delay: i * .4 }); }
+          log(`⚠️ ${n} bus passengers stepping out onto the carriageway.`);
+        }
       } break;
     case 'inlaneStop':
       v.stopT += dt; v.hold = true;
@@ -717,7 +860,7 @@ function busLogic(v, L, gap, dt) {
       break;
     case 'stuck':
       v.stopT += dt; v.hold = true;
-      if (!v.paxOut) { v.paxOut = true; for (let i = 0; i < 3; i++) { const x = v.x - 1 + i * .9; addPed({ kind: 'busroad', bus: v, x, z: 4.45, tx: x, tz: 7.6, delay: i * .4 }); } }
+      if (!v.paxOut) { v.paxOut = true; for (let i = 0; i < 3; i++) { const x = v.x - 1 + i * .9; addPed({ kind: 'busroad', bus: v, x, z: 8.2, tx: x, tz: 2.8, delay: i * .4 }); } }
       if (v.stopT > 5 && safeChange(v, 1, eb)) { v.hold = false; startChange(v, 1); v.phase = 'go'; }
       break;
   }
@@ -790,6 +933,11 @@ function engine(dt) {
       ? [trk.dwellMax, trk.nLong, trk.queue_m / 4.5, trk.busInLane ? 1 : 0, 0, trk.mouthBlocked ? 1 : 0]
       : [0, 0, 0, 0, 0, 0];                             // masked sim with no tracks
   const score = verScore(feats);
+  const risk = riskState({ onRoad });
+  const bus = useSim ? (eb.find(v => v.intent === 'bus') || null) : null;   // no sim bus lookup on the camera path
+  const busState = useSim ? busBoarding(bus) : { doorState: 'unknown', position: 'unknown', source: 'unknown' };
+  const decision = bus && bus.decision ? bus.decision : null;
+  const canHold = useSim && !!bus && ['approach', 'inlane', 'toKerb'].includes(bus.phase) && !bus.holdUnloading;
   if (MODE === 'A') {
     verStreak = 0;                                    // mode A: detect, never alert, no intervention
   } else if (score != null) {
@@ -801,7 +949,13 @@ function engine(dt) {
   } else if (!inc && kerbLost && (busBlk || onRoad > 0 || bayMouth || longW.length >= 3))
     openIncident(longW, busBlk, onRoad, bayMouth);   // legacy rule when no weights
   if (inc) {
-    if (!kerbLost && !busBlk && onRoad === 0) { clearT += dt; if (clearT > 3) closeIncident(inc.confirmed ? 'cleared after response' : 'cleared on its own, unverified'); }
+    const bayClear = !kerbLost && !busBlk, paxClear = onRoad === 0;
+    if (bayClear && !paxClear && !inc.splitLogged) {
+      inc.splitLogged = true;
+      log('🪧 Bay access cleared; pedestrian hazard remains — incident stays open (separate safety track).');
+      tl('Bay access cleared, pedestrian hazard open');
+    }
+    if (bayClear && paxClear && risk.visibility === 'clear') { clearT += dt; if (clearT > 3) closeIncident(inc.confirmed ? 'cleared after response' : 'cleared on its own, unverified'); }
     else clearT = 0;
   }
   // decoy evaluation (simulator-only bookkeeping)
@@ -821,7 +975,8 @@ function engine(dt) {
   if (busBlk && !kerbLost) state = 'WATCH · bus in lane (short stops)';
   if (kerbLost) state = 'WATCH · kerb lane lost';
   if (inc) state = !inc.confirmed ? 'UNVERIFIED · AWAIT WARDEN' : (busBlk || onRoad > 0) ? 'CRITICAL' : 'VERIFIED · HIGH';
-  const col = { 'NORMAL': '#16a34a', 'NORMAL · drop-offs': '#16a34a', 'WATCH · kerb lane lost': '#ca8a04', 'WATCH · bus in lane (short stops)': '#a16207', 'UNVERIFIED · AWAIT WARDEN': '#7c3aed', 'VERIFIED · HIGH': '#ea580c', 'CRITICAL': '#dc2626' };
+  if (!inc && risk.visibility !== 'clear') state = 'WATCH · visibility limited';
+  const col = { 'NORMAL': '#16a34a', 'NORMAL · drop-offs': '#16a34a', 'WATCH · kerb lane lost': '#ca8a04', 'WATCH · bus in lane (short stops)': '#a16207', 'WATCH · visibility limited': '#b45309', 'UNVERIFIED · AWAIT WARDEN': '#7c3aed', 'VERIFIED · HIGH': '#ea580c', 'CRITICAL': '#dc2626' };
   $('status').textContent = state; $('status').style.background = col[state];
 
   const blink = (Math.sin(t * 8) + 1) / 2;
@@ -840,7 +995,7 @@ function engine(dt) {
   signBack.material.emissive.set(on ? 0xf59e0b : 0x000000); signBack.material.emissiveIntensity = on ? .5 + blink * .5 : 0;
   cellLed.material.emissiveIntensity = .6 + blink * 1.2;
 
-  return { parkedZone, longW, kerbLost, busBlk, onRoad, rb, score, source: useSim ? 'sim' : 'track', trk };
+  return { parkedZone, longW, kerbLost, busBlk, onRoad, rb, score, source: useSim ? 'sim' : 'track', trk, risk, busState, decision, canHold };
 }
 
 /* ============ learned verifier + persistence ============ */
@@ -872,6 +1027,15 @@ const METRICS = {
   bus_delay_s: 0, bus_block_episodes: 0,
   travel_s: [], vehicles_exited: 0,
   ped_exposure_person_s: 0, ped_exposure_max: 0,
+  warning_lead_time_s: null, pax_person_seconds_in_lane: 0, unloading_prevented: false,
+  hold_requests: 0, hold_too_late: 0,
+  gateB_queue_max: 0,
+  evidence_before_deadline_5g: null, evidence_margin_5g: null,
+  evidence_before_deadline_4g: null, evidence_margin_4g: null,
+  cause_counts: { mouth_blocked: 0, no_gap: 0, unknown: 0 },
+  visibility_limited_seconds: 0,
+  miss_visible_no_detection: 0, miss_detected_then_lost: 0, miss_wrong_zone: 0, miss_correct_zone_no_conflict_alert: 0,
+  zone_center_vs_ground_changes: 0,
   _obstructing: false, _busBlk: false,
 };
 window.KERB_METRICS = METRICS;
@@ -883,6 +1047,14 @@ function resetMetrics() {
     interventions: { dispatch: 0, confirm: 0, false_alarm: 0, tow: 0, barrier: 0, ops: 0, reopen: 0, redirect: 0, warden_move: 0 },
     bus_delay_s: 0, bus_block_episodes: 0, travel_s: [], vehicles_exited: 0,
     ped_exposure_person_s: 0, ped_exposure_max: 0, _obstructing: false, _busBlk: false,
+    warning_lead_time_s: null, pax_person_seconds_in_lane: 0, unloading_prevented: false,
+    hold_requests: 0, hold_too_late: 0, gateB_queue_max: 0,
+    evidence_before_deadline_5g: null, evidence_margin_5g: null,
+    evidence_before_deadline_4g: null, evidence_margin_4g: null,
+    cause_counts: { mouth_blocked: 0, no_gap: 0, unknown: 0 },
+    visibility_limited_seconds: 0,
+    miss_visible_no_detection: 0, miss_detected_then_lost: 0, miss_wrong_zone: 0, miss_correct_zone_no_conflict_alert: 0,
+    zone_center_vs_ground_changes: 0,
   });
 }
 function metricsTick(dt, s) {
@@ -897,6 +1069,8 @@ function metricsTick(dt, s) {
   } else METRICS._busBlk = false;
   if (s.onRoad > 0) METRICS.ped_exposure_person_s = +(METRICS.ped_exposure_person_s + s.onRoad * dt * TS).toFixed(1);
   METRICS.ped_exposure_max = Math.max(METRICS.ped_exposure_max, s.onRoad);
+  const gb = eb.filter(v => v.gateB && v.v < .3).length;
+  METRICS.gateB_queue_max = Math.max(METRICS.gateB_queue_max, gb);
 }
 function recordExit(v) {
   METRICS.vehicles_exited++;
@@ -944,15 +1118,24 @@ function hud(s) {
   $('kl').textContent = s.kerbLost ? 'LOST (blocked)' : 'open';
   $('ms').textContent = s.score != null ? s.score.toFixed(2) + (s.score >= VERIFIER.theta ? ' ≥ θ' : '') : '-';
   $('bs').textContent = s.busBlk ? 'stopped in traffic lane' : (!TRACK_MODE && eb.some(v => v.phase === 'bayStop')) ? 'in bay ✓' : '-';
+  const bst = s.busState;
+  $('doors').textContent = bst ? `${bst.doorState} · ${bst.position} · ${bst.source}` : '-';
+  $('risk').textContent = s.risk ? `${s.risk.exposure} pax · ${s.risk.conflict ? 'CONFLICT' : 'no conflict'}` : '-';
+  $('vis').textContent = s.risk ? s.risk.visibility : '-';
+  $('bcause').textContent = s.decision ? `${s.decision.cause} · gap ${s.decision.free_gap_m} m` : '-';
+  $('rec').textContent = s.decision
+    ? (s.decision.cause === 'mouth_blocked' ? 'redirect pick-ups → Gate B' : 'warden check · no redirect')
+    : '-';
   $('pr').textContent = s.onRoad;
   $('sg').textContent = signOn() ? 'ON (human-confirmed)' : inc ? 'HELD (awaiting confirm)' : 'OFF';
   $('bConf').disabled = !(inc && !inc.confirmed); $('bFA').disabled = !(inc && !inc.confirmed);
   $('bDisp').disabled = warden.state === 'going' || warden.state === 'onsite';
   $('bTow').disabled = $('bBarr').disabled = $('bOps').disabled = !inc;
   $('bReop').disabled = !(inc && inc.confirmed);
+  $('bHold').disabled = !s.canHold;
   if (MODE === 'A') {   // no intervention policy: detection runs, response controls are off
     $('bConf').disabled = $('bFA').disabled = $('bDisp').disabled = true;
-    $('bTow').disabled = $('bBarr').disabled = $('bOps').disabled = $('bReop').disabled = $('bRed').disabled = true;
+    $('bTow').disabled = $('bBarr').disabled = $('bOps').disabled = $('bReop').disabled = $('bRed').disabled = $('bHold').disabled = true;
   }
   $('hist').innerHTML = history.length ? history.slice(-4).map(h => `#${h.id} ${h.outcome} · ${h.dur.toFixed(1)} min`).join('<br>') : 'none';
   // network
@@ -974,6 +1157,10 @@ function hud(s) {
     <div><b>#${inc.id}</b> <span class="tag" style="background:${$('status').style.background}">${$('status').textContent}</span> · raised ${inc.clk}</div>
     <div style="margin-top:4px"><b>Where:</b> Gate A kerb, eastbound kerb lane (${span})</div>
     <div><b>Source:</b> ${s.source === 'track' ? 'CAM 1 tracker · YOLO detections + IoU tracks' : 'simulator ground truth'}</div>
+    ${s.decision ? `<div><b>Bus decision:</b> ${s.decision.cause} · free gap ${s.decision.free_gap_m} m · approach ${s.decision.bus_speed} m/s · decided ${s.decision.sim_s | 0} s</div>` : ''}
+    ${s.risk ? `<div><b>Risk:</b> exposure ${s.risk.exposure} · conflict ${s.risk.conflict ? 'yes' : 'no'} · visibility ${s.risk.visibility}</div>` : ''}
+    ${s.busState ? `<div><b>Doors:</b> ${s.busState.doorState} (${s.busState.position}) · <span class="muted">${s.busState.source}</span></div>` : ''}
+    <div><b>Recommended:</b> ${s.decision && s.decision.cause === 'mouth_blocked' ? 'redirect pick-ups to Gate B (mouth occupied)' : 'warden check · no redirect (mouth not the blocker)'}</div>
     <div><b>Cause:</b> ${s.longW.length} ${s.source === 'track' ? 'tracked vehicle(s)' : 'car(s)'} waiting ≥ ${LONG_S | 0} s in the no-waiting zone (longest ${longest | 0} s)</div>
     <div><b>Safety impact:</b> ${s.busBlk ? 'bus stopped in the traffic lane · ' : ''}${s.onRoad} passenger(s) on the carriageway${s.longW.length >= 3 ? ' · kerb lane lost' : ''}</div>
     <div><b>Evidence:</b> live telemetry · snapshot · ${ev}</div>
@@ -1053,6 +1240,25 @@ $('bReop').onclick = () => {
   log(`🟢 Reopen order issued for ${n.length} car(s).`);
 };
 $('bDec').onclick = () => { decoyUntil = t + 16; decoyQueue = 7; decoyMaxStop = 0; decoyMaxDwell = 0; decoyLogged = false; log('🧪 Decoy: a rush of 7 quick drop-offs (normal behaviour).'); };
+/* ============ proposed intervention: hold bus unloading (simulation mechanic) ============ */
+function requestHold() {
+  const bus = eb.find(v => v.intent === 'bus');
+  if (!bus) { log('⏸️ Hold: no bus in the approach.'); return false; }
+  if (['bayStop', 'inlaneStop', 'stuck'].includes(bus.phase)) {
+    METRICS.hold_too_late++;
+    log('⏸️ too late to prevent unloading — doors already open; no credit.');
+    if (window.KERB_REPLAY) window.KERB_REPLAY.hold_late = true;
+    return false;
+  }
+  if (!['approach', 'inlane', 'toKerb'].includes(bus.phase)) { log('⏸️ Hold: bus is not approaching.'); return false; }
+  if (bus.holdUnloading) return true;
+  bus.holdUnloading = true; bus.holdReqT = t;
+  METRICS.hold_requests++;
+  log('⏸️ Hold requested (proposed simulation mechanic, not a real bus-operator command).');
+  if (window.KERB_REPLAY) window.KERB_REPLAY.hold_request_sim_s = +(t * TS).toFixed(1);
+  return true;
+}
+$('bHold').onclick = () => requestHold();
 $('bStale').onclick = () => { staleUntil = t + 20; log('🧪 Decoy: crowd report "car blocking bay", 9 min 12 s old. Live camera shows the bay clear. Marked STALE and conflicting, not escalated ✓'); };
 function setNet(m) { net = m; $('m5').className = m === '5G' ? 'b-blue on' : 'b-gray'; $('m4').className = m === '4G' ? 'b-blue on' : 'b-gray'; log(`📶 Site uplink set to ${m} (assumed ${UL[m]} Mbps).`); }
 $('m5').onclick = () => setNet('5G'); $('m4').onclick = () => setNet('4G');
@@ -1190,7 +1396,7 @@ function benchMain() {
       if (MODE !== 'A' && inc && !inc.confirmed && t - inc.t0 > 2) confirmIncident(true);
       if (MODE !== 'A' && inc && inc.confirmed && warden.state === 'idle' && t - inc.t0 > 4) dispatchWarden(true);
       demand(DT); decide(DT); integrate(eb, DT); integrate(wb, DT); stepPeds(DT); cull();
-      const S = engine(DT); stepWarden(DT, S); metricsTick(DT, S);
+      const S = engine(DT); stepWarden(DT, S); metricsTick(DT, S); pedAudit(DT, S);
     }
     if (i < steps) { requestAnimationFrame(chunk); return; }
     const m = exportMetrics();
@@ -1199,11 +1405,173 @@ function benchMain() {
   requestAnimationFrame(chunk);
 }
 
+/* SCRIPTED one-bus replay: ?script=bus&cause=blocked|nogap&seed=N */
+let SCRIPT_BUS = null;
+const SCRIPT_ST = { approached: false, warning: false, stopped: false, doors: false, pax: false, operator: false, warnT: null, doorT: null, paxT: null };
+function replayLog(stage, msg) {
+  const r = window.KERB_REPLAY;
+  const wall = +((performance.now() - r.wall0) / 1000).toFixed(1);
+  r.stages.push({ stage, sim_s: +(t * TS).toFixed(1), sim_clock: clock(), wall_s: wall, msg });
+  log(`[sim ${clock()} · wall +${wall}s] ${msg}`);
+}
+function scriptSetup() {
+  Object.assign(SCRIPT_ST, { approached: false, warning: false, stopped: false, doors: false, pax: false, operator: false, warnT: null, doorT: null, paxT: null, holdTried: false, occ: false, stoppedCar: false, movingCar: false, urgent: false });
+  window.KERB_REPLAY = { cause: SCRIPT_CAUSE, seed: SEED, stages: [], wall0: performance.now(), done: false };
+  const mk = (o, mesh) => { const v = Object.assign({ dir: 1, len: 2.4, v: 0, vmax: 4.8, chg: false, from: 0, lane: 0, p: 0, z: ZL[0], stillT: 0, spawnT: t }, o, mesh); v.g.position.set(v.x, 0, v.z); scene.add(v.g); eb.push(v); return v; };
+  if (SCRIPT_CAUSE === 'blocked') {
+    for (const x of [1.2, -1.8]) mk({ x, type: 'car', intent: 'pickup', state: 'parked', parkedT: 0, stopX: x, zone0: ZONE0, hold: false }, carMesh(PAL[0]));
+  } else {
+    // mouth clear of STOPPED vehicles, but a slow convoy leaves no gap >= bus length
+    for (const x of [-6.5, -1.2, 4.2, 9.6]) mk({ x, type: 'car', intent: 'through', state: 'driving', v: 1.0, vmax: 1.0, stopX: null, homeKerb: false }, carMesh(PAL[1]));
+  }
+  SCRIPT_BUS = addVeh(eb, { type: 'bus', lane: 1, intent: 'bus', phase: 'approach' });
+  if (SCRIPT_BUS) SCRIPT_BUS.script = true;
+  replayLog('bay became unavailable', `bay unavailable (${SCRIPT_CAUSE} setup)`);
+}
+function spawnScriptCar(x, lane, v, stopped) {
+  const m = carMesh(PAL[3]);
+  const car = Object.assign({ dir: 1, len: 2.4, x, v, vmax: Math.max(v, .1), chg: false, from: lane, lane, p: 0, z: ZL[lane], stillT: 0, stopX: null, state: stopped ? 'parked' : 'driving', spawnT: t, type: 'car', intent: stopped ? 'pickup' : 'through', hold: false }, m);
+  if (stopped) { car.parkedT = 0; car.stopX = x; car.zone0 = ZONE0; }
+  car.g.position.set(x, 0, car.z); scene.add(car.g); eb.push(car); return car;
+}
+function scriptTick(S) {
+  const b = SCRIPT_BUS, st = SCRIPT_ST;
+  if (!b || window.KERB_REPLAY.done) return;
+  if (HOLD_WHEN === 'early' && !st.holdTried && t >= 6) { st.holdTried = true; requestHold(); }
+  if (!st.approached && b.x > -16) { st.approached = true; replayLog('bus approached', 'bus approached Gate A in lane 1'); }
+  if (!st.warning && (b.warned || b.decision)) {
+    st.warning = true; st.warnT = t;
+    const c = b.decision ? b.decision.cause : 'bay blocked ahead';
+    replayLog('first actionable warning', `first actionable warning — ${c}${b.decision ? `, free gap ${b.decision.free_gap_m} m` : ''}`);
+  }
+  if (!st.stopped && b.phase === 'inlane' && b.v < .1) { st.stopped = true; replayLog('bus stopped in lane', 'bus stopped in the traffic lane, not in the bay'); }
+  if (!st.doors && b.phase === 'inlaneStop') { st.doors = true; st.doorT = t; replayLog('doors opened', 'doors opened in the live traffic lane'); }
+  if (st.doors && !st.holdTried && HOLD_WHEN === 'late') { st.holdTried = true; requestHold(); }
+  if (TEST === 'occluded' && st.doors && !st.occ && t - st.doorT > .5) {
+    st.occ = true; forceOcclude = true;
+    replayLog('visibility limited', 'passenger occluded by the bus (CAM 1); CAM 2 has no separate feed — did not help');
+  }
+  if (TEST === 'approach' && st.doors && !st.stoppedCar && t - st.doorT > .5) {
+    st.stoppedCar = true; spawnScriptCar(b.x + 7, 0, 0, true);
+    replayLog('stopped vehicle near crossing', 'a stopped vehicle sits next to the crossing — conflict must stay false');
+  }
+  if (TEST === 'approach' && st.pax && !st.movingCar && st.paxT != null && t - st.paxT > .8) {
+    st.movingCar = true; spawnScriptCar(b.x - 12, 0, 3.5, false);
+    replayLog('approaching vehicle', 'an approaching vehicle is on a conflicting path');
+  }
+  if (S.risk.conflict && S.risk.exposure > 0 && !st.urgent) {
+    st.urgent = true;
+    log('🚨 URGENT: approaching vehicle on a conflicting path with passengers in the lane.');
+    if (window.KERB_REPLAY) window.KERB_REPLAY.urgent = true;
+  }
+  if (!st.pax && st.doors && METRICS.unloading_prevented && t - st.doorT > 6) {
+    st.pax = true; st.paxT = null;
+    replayLog('first passenger in lane', 'none — unloading held, no passenger entered the live lane');
+  }
+  if (!st.pax && peds.some(p => p.kind === 'busroad' && onCarriage(p))) {
+    st.pax = true; st.paxT = t; replayLog('first passenger in lane', 'first passenger stepped into the live lane');
+  }
+  if (st.pax && !st.operator && t - (st.paxT != null ? st.paxT : st.doorT + 6) > 4) {
+    st.operator = true; replayLog('operator action effective', 'operator action effective (placeholder — intervention not built)');
+    finishReplay();
+  }
+}
+function finishReplay() {
+  const r = window.KERB_REPLAY, st = SCRIPT_ST;
+  r.decision = SCRIPT_BUS && SCRIPT_BUS.decision ? SCRIPT_BUS.decision : null;
+  r.warning_lead_time_s = (st.warnT != null && st.doorT != null) ? +((st.doorT - st.warnT) * TS).toFixed(1) : null;
+  r.warning_after_exposure = !!(st.warnT != null && st.paxT != null && st.warnT > st.paxT);
+  r.exposure_gap_s = (st.paxT != null && st.warnT != null) ? +((st.paxT - st.warnT) * TS).toFixed(1) : null;
+  r.doors_to_pax_s = (st.doorT != null && st.paxT != null) ? +((st.paxT - st.doorT) * TS).toFixed(1) : null;
+  const net = {};
+  for (const prof of ['5G', '4G']) {
+    const dur = CLIP_MB * 8 / UL[prof];
+    if (st.warnT != null && st.doorT != null) {
+      const arrival = st.warnT + dur;
+      const margin = +((st.doorT - arrival) * TS).toFixed(1);
+      net[prof] = { clip_s: +dur.toFixed(1), arrives_sim_s: +(arrival * TS).toFixed(1), deadline_sim_s: +(st.doorT * TS).toFixed(1), margin_s: margin, before_deadline: margin >= 0 };
+    } else {
+      net[prof] = { clip_s: +dur.toFixed(1), arrives_sim_s: null, deadline_sim_s: st.doorT != null ? +(st.doorT * TS).toFixed(1) : null, margin_s: null, before_deadline: null };
+    }
+  }
+  r.network = net;
+  METRICS.evidence_before_deadline_5g = net['5G'].before_deadline;
+  METRICS.evidence_margin_5g = net['5G'].margin_s;
+  METRICS.evidence_before_deadline_4g = net['4G'].before_deadline;
+  METRICS.evidence_margin_4g = net['4G'].margin_s;
+  METRICS.warning_lead_time_s = r.warning_lead_time_s;
+  r.done = true;
+  if (r.warning_after_exposure) {
+    const wall = +((performance.now() - r.wall0) / 1000).toFixed(1);
+    r.stages.push({ stage: 'warning arrived after exposure — not an early warning', sim_s: +(t * TS).toFixed(1), sim_clock: clock(), wall_s: wall });
+    log(`[sim ${clock()} · wall +${wall}s] warning arrived after exposure — not an early warning`);
+  } else if (r.exposure_gap_s != null) {
+    const wall = +((performance.now() - r.wall0) / 1000).toFixed(1);
+    r.stages.push({ stage: 'warning-to-exposure gap', sim_s: +(t * TS).toFixed(1), sim_clock: clock(), wall_s: wall });
+    log(`[sim ${clock()} · wall +${wall}s] warning-to-exposure gap: +${r.exposure_gap_s} s sim (warning before exposure)`);
+  }
+}
+function scriptMain() {
+  resetSim(); resetMetrics();
+  scriptSetup();
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(.05, (now - last) / 1000); last = now; t += dt;
+    demand(dt); decide(dt); integrate(eb, dt); integrate(wb, dt); stepPeds(dt); cull();
+    const S = engine(dt); stepWarden(dt, S); metricsTick(dt, S); pedAudit(dt, S);
+    scriptTick(S);
+    hudT += dt; if (hudT > .12) { hudT = 0; hud(S); }
+    renderer.render(scene, cam);
+    if (!window.KERB_REPLAY.done && t < 120) requestAnimationFrame(frame);
+    else if (!window.KERB_REPLAY.done) { window.KERB_REPLAY.done = true; window.KERB_REPLAY.timeout = true; }
+  }
+  requestAnimationFrame(frame);
+}
+
+/* MATCHED before/after: ?compare=hold&test=blocked&seed=7 (deterministic fixed step) */
+function runScriptOnce(hold) {
+  resetSim(); resetMetrics();
+  Object.assign(SCRIPT_ST, { approached: false, warning: false, stopped: false, doors: false, pax: false, operator: false, warnT: null, doorT: null, paxT: null, holdTried: false, occ: false, stoppedCar: false, movingCar: false, urgent: false });
+  forceOcclude = _q.get('occlude') === '1';
+  scriptSetup();
+  const checksum = eb.map(v => `${v.type || 'car'}:${v.x.toFixed(2)}:${v.z.toFixed(1)}`).join('|') + ':' + SEED;
+  const DT = 1 / 30;
+  let applied = false;
+  for (let ts = 0; ts < 45; ts += DT) {
+    t = ts;
+    if (hold && !applied && ts >= 6) { applied = true; requestHold(); }
+    demand(DT); decide(DT); integrate(eb, DT); integrate(wb, DT); stepPeds(DT); cull();
+    const S = engine(DT); stepWarden(DT, S); metricsTick(DT, S); pedAudit(DT, S); scriptTick(S);
+    if (window.KERB_REPLAY.done) break;
+  }
+  if (!window.KERB_REPLAY.done) finishReplay();
+  return { checksum, metrics: metricsSummary(), replay: window.KERB_REPLAY };
+}
+function compareMain() {
+  document.title = 'COMPARE_RUNNING';
+  $('clk').textContent = clock();
+  setTimeout(() => {
+    const alerts = runScriptOnce(false);
+    setTimeout(() => {
+      const hold = runScriptOnce(true);
+      const out = {
+        seed: SEED, test: TEST || 'blocked',
+        checksum_alerts: alerts.checksum, checksum_hold: hold.checksum,
+        same_arrivals: alerts.checksum === hold.checksum,
+        alerts: alerts.metrics, hold: hold.metrics,
+      };
+      window.KERB_COMPARE = out;
+      document.title = 'COMPARE_DONE same_arrivals=' + out.same_arrivals;
+      fetch(BASE + 'save?name=compare_hold_' + SEED + '.json', { method: 'PUT', body: JSON.stringify(out) }).catch(() => { });
+    }, 30);
+  }, 30);
+}
+
 function mainLoop(now) {
   const dt = Math.min(.05, (now - prev) / 1000); prev = now; t += dt;
   if (params.has('auto') && t > 8 && !autoDone) { autoDone = true; injectWaiters(); }
   demand(dt); decide(dt); integrate(eb, dt); integrate(wb, dt); stepPeds(dt); cull();
-  S = engine(dt); stepWarden(dt, S); stepPackets(dt); metricsTick(dt, S);
+  S = engine(dt); stepWarden(dt, S); stepPackets(dt); metricsTick(dt, S); pedAudit(dt, S);
   if (params.has('export') && !metricsExported && t >= parseFloat(params.get('at') || '120')) { metricsExported = true; exportMetrics(); }
   metaT += dt; if (metaT > .7) { metaT = 0; [0, 1].forEach(i => sendPacket([camPt(i), CELL, EDGE], 0x22d3ee, 's', net === '5G' ? .7 : 1.0)); }
   hudT += dt; if (hudT > .12) { hudT = 0; hud(S); }
@@ -1220,7 +1588,9 @@ function mainLoop(now) {
     renderer.setViewport(0, 0, innerWidth, innerHeight);
   }
 }
-if (params.has('bench')) benchMain();
+if (COMPARE) compareMain();
+else if (SCRIPT) scriptMain();
+else if (params.has('bench')) benchMain();
 else if (params.has('gen')) genMain();
 else if (params.has('lab')) labMain();
 else renderer.setAnimationLoop(mainLoop);

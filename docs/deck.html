@@ -85,7 +85,7 @@
       <span class="chip">Network: <b>modelled placeholders</b></span>
       <span class="chip">Matched runs: <b>1,799.8 sim-s · seed 7</b></span>
     </div>
-    <div class="foot"><span>KL Sentral · Gate A pick-up kerb</span><span>1 / 7</span></div>
+    <div class="foot"><span>KL Sentral · Gate A pick-up kerb</span><span>1 / 8</span></div>
   </section>
 
   <!-- 2 PROBLEM -->
@@ -107,7 +107,7 @@
     <div class="callout" style="margin-top:30px; font-size:24px">
       The failure is not detection alone — it is detection without provenance, and response without a timeline.
     </div>
-    <div class="foot"><span>Brief framing: monitor access → detect incident → coordinate response</span><span>2 / 7</span></div>
+    <div class="foot"><span>Brief framing: monitor access → detect incident → coordinate response</span><span>2 / 8</span></div>
   </section>
 
   <!-- 3 AI -->
@@ -148,7 +148,11 @@
       <b>Camera-only gate, verified:</b> <span class="cy">?source=track&amp;mask=1</span> opened an incident from tracked dwell —
       score 0.82, 2 tracks ≥ 120 s (longest 145 s) — with simulator state masked.
     </div>
-    <div class="foot"><span>Detector and verifier: real inference on rendered frames. Traffic: simulated.</span><span>3 / 7</span></div>
+    <div class="mut" style="margin-top:12px; font-size:18.5px">
+      Detector gap: 2-class model (car, bus) — all pedestrian misses are <b>visible_no_detection</b>;
+      <b>visibility = limited</b> whenever anyone is exposed (53/53 samples); ground-contact zoning changed <b>0</b> assignments.
+    </div>
+    <div class="foot"><span>Detector and verifier: real inference on rendered frames. Traffic: simulated.</span><span>3 / 8</span></div>
   </section>
 
   <!-- 4 FALSE ALARMS -->
@@ -169,7 +173,7 @@
         <div class="mut" style="margin-top:6px; font-size:20px">Verifier held-out test: n=310 · tp 25 · fp 1 · tn 271 · fn 13 · θ 0.80</div>
       </div>
     </div>
-    <div class="foot"><span>Drop-off and obstruction rows measured on 2026-12-09; stale report and zebra guard are scripted demo behaviours</span><span>4 / 7</span></div>
+    <div class="foot"><span>Drop-off and obstruction rows measured on 2026-12-09; stale report and zebra guard are scripted demo behaviours</span><span>4 / 8</span></div>
   </section>
 
   <!-- 5 EVIDENCE + COORDINATION -->
@@ -208,7 +212,7 @@
         </div>
       </div>
     </div>
-    <div class="foot"><span>Network rates are assumed placeholders, not measurements. Barrier and ops-desk actions are audit-only.</span><span>5 / 7</span></div>
+    <div class="foot"><span>Network rates are assumed placeholders, not measurements. Barrier and ops-desk actions are audit-only.</span><span>5 / 8</span></div>
   </section>
 
   <!-- 6 IMPACT -->
@@ -217,10 +221,10 @@
     <h2>A vs B: same arrivals, different policy</h2>
     <table style="margin-top:0">
       <tr><th style="width:34%">Metric</th><th style="width:24%">A · no intervention</th><th style="width:24%">B · reactive</th><th>Δ</th></tr>
-      <tr><td>Kerb obstruction</td><td class="num">504.2 s</td><td class="num">279.8 s</td><td class="num gr">−44.5 %</td></tr>
-      <tr><td>Bus delay</td><td class="num">259.2 s</td><td class="num">216.0 s</td><td class="num gr">−16.7 %</td></tr>
-      <tr><td>Mean vehicle travel</td><td class="num">168.7 s</td><td class="num">156.1 s</td><td class="num gr">−7.5 %</td></tr>
-      <tr><td>Pedestrian exposure</td><td class="num">326.6 person-s</td><td class="num">311.8 person-s</td><td class="num gr">−4.5 %</td></tr>
+      <tr><td>Kerb obstruction</td><td class="num">451.4 s</td><td class="num">125.2 s</td><td class="num gr">−72.3 %</td></tr>
+      <tr><td>Bus delay</td><td class="num">375.6 s</td><td class="num">264.0 s</td><td class="num gr">−29.7 %</td></tr>
+      <tr><td>Mean vehicle travel</td><td class="num">164.1 s</td><td class="num">146.3 s</td><td class="num gr">−10.8 %</td></tr>
+      <tr><td>Pedestrian exposure</td><td class="num">558.8 person-s</td><td class="num">387.4 person-s</td><td class="num gr">−30.7 %</td></tr>
       <tr><td>Incidents</td><td class="num">0</td><td class="num">1 <span class="mut" style="font-weight:400">(1 confirm · 1 dispatch · 3 warden moves)</span></td><td class="mut">—</td></tr>
     </table>
     <div style="margin-top:26px; display:flex; gap:16px; flex-wrap:wrap">
@@ -230,7 +234,41 @@
       <b>Mode C (predictive) is currently identical to B by design.</b> We do not claim a predictive benefit.
       One seed only — these are not a distribution.
     </div>
-    <div class="foot"><span>Files: prototype/metrics_A_7.json · metrics_B_7.json · metrics_C_7.json</span><span>6 / 7</span></div>
+    <div class="foot"><span>Files: prototype/metrics_A_7.json · metrics_B_7.json · metrics_C_7.json</span><span>6 / 8</span></div>
+  </section>
+
+  <!-- 7 INTERVENTION -->
+  <section class="slide">
+    <div class="kicker">Intervention · matched seed 7</div>
+    <h2>Early warning creates time. The hold uses it.</h2>
+    <div class="grid2">
+      <div class="card">
+        <h3>Matched pair · ?compare=hold&amp;test=blocked&amp;seed=7</h3>
+        <table style="margin-top:6px">
+          <tr><th>Metric</th><th>alerts-only</th><th>+ hold</th></tr>
+          <tr><td>Person-seconds in lane</td><td class="num">48.8</td><td class="num gr">0</td></tr>
+          <tr><td>Unloading prevented</td><td class="num">false</td><td class="num gr">true</td></tr>
+          <tr><td>Bus delay (trade-off)</td><td class="num">57.8 s</td><td class="num am">58.8 s <span class="mut">(+1.0)</span></td></tr>
+          <tr><td>Warning lead to doors</td><td class="num">48.6 s</td><td class="num">48.6 s</td></tr>
+        </table>
+        <p class="mut" style="margin-top:10px; font-size:18px">
+          Identical arrivals (same checksum). Hold is a proposed simulation mechanic, not a real operator command.
+        </p>
+      </div>
+      <div>
+        <div class="card">
+          <h3>Too late is not credit</h3>
+          <p>Hold requested after doors open: <b class="rd">“too late to prevent unloading”</b>.
+          <b>unloading_prevented = false</b>, exposure 48.9 person-s — unchanged from alerts-only (48.8).</p>
+        </div>
+        <div class="card" style="margin-top:20px">
+          <h3>Network judged on the deadline</h3>
+          <p>5G evidence arrived <b class="gr">+34.2 s before doors</b>; 4G arrived <b class="rd">23.4 s after</b>.
+          Rates are placeholders (50 / 10 Mbps).</p>
+        </div>
+      </div>
+    </div>
+    <div class="foot"><span>Bus delay is a trade-off, not a win — it got worse by 1.0 s. Traffic simulated; network modelled.</span><span>7 / 8</span></div>
   </section>
 
   <!-- 7 LIMITS -->
@@ -262,12 +300,12 @@
       Every number in this deck traces to a prototype run or a repo artifact.
       Method and raw metrics: <b>docs/BASELINE.md</b> · prototype/metrics_*_7.json.
     </div>
-    <div class="foot"><span>Station Kerb Safety · AI NXT 2026 · Challenge 02</span><span>7 / 7</span></div>
+    <div class="foot"><span>Station Kerb Safety · AI NXT 2026 · Challenge 02</span><span>8 / 8</span></div>
   </section>
 
 </div>
 
-<div id="hud">← → to navigate · 1 / 7</div>
+<div id="hud">← → to navigate · 1 / 8</div>
 
 <script>
 (function () {
