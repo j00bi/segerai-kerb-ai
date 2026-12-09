@@ -359,7 +359,7 @@ cctvCam.lookAt(6, 0.5, 3.4);
 
 /* ============ camera feed + YOLO adapter (the seam) ============ */
 const CAPQ = (params.get('capq') || 'high').toLowerCase();
-const CAP_W = CAPQ === 'low' ? 480 : 640, CAP_H = CAPQ === 'low' ? 270 : 360;
+const CAP_W = 480, CAP_H = 270;
 const DET_W = 480, DET_H = 270;
 const capCanvas = document.createElement('canvas');
 capCanvas.width = DET_W; capCanvas.height = DET_H;
@@ -371,7 +371,7 @@ const frameCanvas = document.createElement('canvas');
 frameCanvas.width = CAP_W; frameCanvas.height = CAP_H;
 const frameCtx = frameCanvas.getContext('2d');
 const frameImg = frameCtx.createImageData(CAP_W, CAP_H);
-let pipImg = null;
+let frameReady = false;
 let cam2Renderer = null, cam2Cam = null, cam2Det = 0, cam2Busy = false, cam2T = 0, cam2Streak = 0;
 if (CAM2) {
   cam2Renderer = new THREE.WebGLRenderer({ antialias: false });
@@ -411,7 +411,7 @@ function displayCCTV(w, h) {
   LABELS.forEach(l => l.visible = true);
   cctvCam.aspect = old; cctvCam.updateProjectionMatrix();
 }
-function renderCCTV() {
+function captureFrame() {
   const t0 = performance.now();
   const old = cctvCam.aspect; cctvCam.aspect = CAP_W / CAP_H; cctvCam.updateProjectionMatrix();
   LABELS.forEach(l => l.visible = false);
@@ -426,8 +426,12 @@ function renderCCTV() {
     frameImg.data.set(capBuf.subarray(src, src + CAP_W * 4), dst);
   }
   frameCtx.putImageData(frameImg, 0, 0);
-  capCtx.drawImage(frameCanvas, 0, 0, DET_W, DET_H);
+  frameReady = true;
   perfCap = performance.now() - t0;
+}
+function renderCCTV() {
+  captureFrame();
+  capCtx.drawImage(frameCanvas, 0, 0, DET_W, DET_H);
 }
 
 /* ============ Phase 2: tracker (camera-derived only) ============ */
@@ -650,27 +654,22 @@ function auditPedExit(p) {
   else if (p._zoneCam && p._zoneCam !== truthZone(p)) METRICS.miss_wrong_zone++;
   else if (!p._conflict) METRICS.miss_correct_zone_no_conflict_alert++;
 }
+let pipW = 0, pipH = 0, pipPendW = 0, pipPendH = 0, pipPendT = 0;
 function drawYolo(j) {
   const cw = yoloCanvas.clientWidth, ch = yoloCanvas.clientHeight;
   const pr = Math.min(devicePixelRatio || 1, 2);
   const W = Math.round(cw * pr), H = Math.round(ch * pr);
-  if (yoloCanvas.width !== W || yoloCanvas.height !== H) { yoloCanvas.width = W; yoloCanvas.height = H; }
-  yoloCtx.setTransform(1, 0, 0, 1, 0, 0);
-  if (!pipImg || pipImg.width !== W || pipImg.height !== H) pipImg = yoloCtx.createImageData(W, H);
-  for (let y = 0; y < H; y++) {
-    const sy = CAP_H - 1 - Math.min(CAP_H - 1, (y * CAP_H / H) | 0);
-    const srow = sy * CAP_W * 4, drow = y * W * 4;
-    for (let x = 0; x < W; x++) {
-      const sx = (x * CAP_W / W) | 0, s = srow + sx * 4, d = drow + x * 4;
-      pipImg.data[d] = capBuf[s]; pipImg.data[d + 1] = capBuf[s + 1];
-      pipImg.data[d + 2] = capBuf[s + 2]; pipImg.data[d + 3] = 255;
-    }
+  if (!frameReady) return;
+  if (W !== pipW || H !== pipH) {
+    if (W !== pipPendW || H !== pipPendH) { pipPendW = W; pipPendH = H; pipPendT = performance.now(); }
+    if (performance.now() - pipPendT < 300) return;
+    pipW = W; pipH = H; yoloCanvas.width = W; yoloCanvas.height = H;
   }
-  yoloCtx.putImageData(pipImg, 0, 0);
   yoloCtx.setTransform(pr, 0, 0, pr, 0, 0);
+  yoloCtx.drawImage(frameCanvas, 0, 0, cw, ch);
   const sx = cw / DET_W, sy = ch / DET_H;
   yoloCtx.lineWidth = 2; yoloCtx.font = 'bold 12px ui-monospace,monospace';
-  for (const d of j.detections) {
+  for (const d of (j ? j.detections : [])) {
     const [x1, y1, x2, y2] = d.box;
     yoloCtx.strokeStyle = '#22c55e';
     yoloCtx.strokeRect(x1 * sx, y1 * sy, (x2 - x1) * sx, (y2 - y1) * sy);
@@ -688,15 +687,18 @@ function drawYolo(j) {
     for (const tr of TRACKS.values()) if (tr.confirmed)
       yoloCtx.fillText('#' + tr.id, tr.box[0] * sx + 2, Math.max(12, tr.box[1] * sy - 18));
   }
-  $('ycap').textContent = `${j.count} det · ${j.infer_ms} ms${TRACK_MODE ? ' · trk ' + TRACKS.size : ''}`;
-  $('yoloCap').textContent = `CAM 1 · YOLO ${j.count} detections · ${j.infer_ms} ms${TRACK_MODE ? ' · ' + TRACKS.size + ' tracks' : ''}`;
+  if (j) {
+    $('ycap').textContent = `${j.count} det · ${j.infer_ms} ms${TRACK_MODE ? ' · trk ' + TRACKS.size : ''}`;
+    $('yoloCap').textContent = `CAM 1 · YOLO ${j.count} detections · ${j.infer_ms} ms${TRACK_MODE ? ' · ' + TRACKS.size + ' tracks' : ''}`;
+  }
 }
-let yoloBusy = false;
+let yoloBusy = false, lastDet = null, panelT = 0, panelBusy = false;
 async function yoloTick() {
   if (NODET || PROBE) return;
   if (yoloBusy) return; yoloBusy = true;
   try {
-    renderCCTV();
+    if (!frameReady) captureFrame();
+    capCtx.drawImage(frameCanvas, 0, 0, DET_W, DET_H);
     const blob = await new Promise(res => capCanvas.toBlob(res, 'image/jpeg', 0.8));
     const fd = new FormData(); fd.append('file', blob, 'frame.jpg');
     const r = await fetch(BASE + 'yolo', { method: 'POST', body: fd });
@@ -704,6 +706,7 @@ async function yoloTick() {
     const j = await r.json();
     perfDetN = j.count || 0; perfDetMs = j.infer_ms || 0;
     perfFrames.push(performance.now()); if (perfFrames.length > 300) perfFrames.shift();
+    lastDet = j;
     updateTracks(j.detections, t);
     drawYolo(j);
   } catch (e) {
@@ -2209,6 +2212,8 @@ function scriptMain() {
     const dt = Math.min(.1, (now - last) / 1000); last = now; t += dt;
     capT += dt;
     if (capT >= .5) { capT = 0; if (!yoloBusy) yoloTick(); }
+    panelT += dt;
+    if (panelT >= 1 / 6 && !panelBusy) { panelT = 0; panelBusy = true; captureFrame(); drawYolo(lastDet); panelBusy = false; }
     demand(dt); decide(dt); integrate(eb, dt); integrate(wb, dt); stepPeds(dt); cull();
     const S = engine(dt); stepWarden(dt, S); metricsTick(dt, S); pedAudit(dt, S);
     scriptTick(S);
@@ -2280,6 +2285,8 @@ function mainLoop(now) {
   controls.update();
   capT += dt;
   if (capT >= .5) { capT = 0; if (!yoloBusy) yoloTick(); }
+  panelT += dt;
+  if (panelT >= 1 / 6 && !panelBusy) { panelT = 0; panelBusy = true; captureFrame(); drawYolo(lastDet); panelBusy = false; }
   const rm0 = performance.now();
   if (fullCam) displayCCTV(innerWidth, innerHeight);
   else {
