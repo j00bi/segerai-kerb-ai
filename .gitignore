@@ -5,3 +5,5 @@ mvp/sim/*.xml
 mvp/sim/*.osm
 mvp/sim/*.rou*
 mvp/sim/*.png
+__pycache__/
+prototype/data/*.jsonl

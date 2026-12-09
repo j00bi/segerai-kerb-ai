@@ -134,6 +134,7 @@
       <button class="secHead">Incident <span class="chev">▾</span></button>
       <div class="secBody">
         <div id="card" class="panel"><h4>Incident card</h4><div id="cardBody" class="muted">No open incident.</div></div>
+        <div class="panel"><h4>Persisted history</h4><div id="persistHist" class="muted">session only</div></div>
         <div class="panel">
           <h4>Coordinator actions</h4>
           <div class="btns">
@@ -1072,6 +1073,57 @@ function cull() {
 
 /* ============ incident engine (demo logic; the real engine runs in Python) ============ */
 let inc = null, incN = 0, clearT = 0, lastInc = null;
+let persistAvailable = null, persistWarned = false, persistRows = [];
+function renderPersistHistory() {
+  const el = $('persistHist'); if (!el) return;
+  const byId = new Map();
+  for (const r of persistRows) byId.set(r.id, r);
+  const ids = [...byId.keys()].slice(-8).reverse();
+  el.innerHTML = ids.length ? ids.map(id => {
+    const r = byId.get(id);
+    return `<div>#${id} · ${r.clk || '—'} · ${r.cause || r.kind || '—'} · ${r.outcome || r.kind}</div>`;
+  }).join('') : 'none yet';
+}
+async function loadPersistHistory() {
+  try {
+    const r = await fetch('incidents?limit=20');
+    if (!r.ok) throw new Error('http ' + r.status);
+    persistRows = await r.json();
+    persistAvailable = true;
+    for (const x of persistRows) incN = Math.max(incN, +x.id || 0);
+    renderPersistHistory();
+  } catch {
+    if (!persistWarned) { persistWarned = true; persistAvailable = false; log('persistence unavailable — demo continues in memory'); }
+  }
+}
+let persistQ = Promise.resolve();
+function persistEvent(obj, kind, outcome) {
+  if (persistAvailable === false) return;
+  persistQ = persistQ.then(async () => {
+    if (persistAvailable === false) return;
+    try {
+      const body = {
+        kind, simT: +(t * TS).toFixed(1), clk: clock(),
+        cause: obj.cause || obj.kind || null,
+        decision: obj.decision || null,
+        outcome: outcome || null,
+        actor: 'operator (demo, unauthenticated)',
+        timeline: (obj.tl || []).slice(0, 40),
+      };
+      if (obj.persistId) body.id = obj.persistId;
+      const r = await fetch('incidents', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (!r.ok) throw new Error('http ' + r.status);
+      const j = await r.json();
+      if (j && j.id) {
+        obj.persistId = j.id; obj.persisted = true;
+        obj.id = j.id; incN = Math.max(incN, j.id);
+        loadPersistHistory();
+      }
+    } catch {
+      if (!persistWarned) { persistWarned = true; persistAvailable = false; log('persistence unavailable — demo continues in memory'); }
+    }
+  });
+}
 const signOn = () => !!(inc && inc.confirmed);
 function openIncident(longW, busBlk, onRoad, bayMouth, kind) {
   inc = { id: ++incN, t0: t, warnT: t, clk: clock(), confirmed: false, confirmT: null, tl: [], mode: MODE, kind: kind || null,
@@ -1084,6 +1136,7 @@ function openIncident(longW, busBlk, onRoad, bayMouth, kind) {
   sendPacket([EDGE, CELL, wardenPt()], 0x22c55e, 'm', .6);                // text alert (tiny; 4G is fine)
   clip = { start: t, dur: uploadTime(), done: false, net };                // evidence clip upload (where 5G matters)
   tl(`Evidence clip upload started (${net}, modelled ${clip.dur.toFixed(1)} s)`);
+  persistEvent(inc, 'opened');
 }
 function tl(m) { if (inc) inc.tl.unshift(`${clock()} · ${m}`); }
 function openBreakdownIncident(bus) {
@@ -1093,10 +1146,12 @@ function openBreakdownIncident(bus) {
   tl('Priority P1 · bus breakdown — lane blocked, no boarding');
   clip = { start: t, dur: uploadTime(), done: false, net };
   tl(`Evidence clip upload started (${net}, modelled ${clip.dur.toFixed(1)} s)`);
+  persistEvent(inc, 'opened');
 }
 function closeIncident(reason) {
   inc.closedAt = t; inc.closedClk = clock(); inc.outcome = reason; lastInc = inc;
   window.KERB_LAST_INC = inc;
+  persistEvent(inc, 'closed', reason);
   log(`✅ Incident #${inc.id} closed (${reason}). Open for ${((t - inc.t0) * TS / 60).toFixed(1)} min of traffic time.`);
   history.push({ id: inc.id, outcome: reason, dur: (t - inc.t0) * TS / 60 });
   if (reason === 'false alarm') METRICS.false_alerts++;
@@ -1479,7 +1534,7 @@ function hud(s) {
   const ev = clip ? (clip.done ? '✅ clip received' : `⏳ clip ${(clamp((t - clip.start) / clip.dur, 0, 1) * 100) | 0}%`) : '-';
   const stale = t < staleUntil ? '<br>Crowd report: <span class="tag" style="background:#7f1d1d">STALE 9 m 12 s · conflicts with camera</span>' : '';
   $('cardBody').innerHTML = `
-    <div><b>#${inc.id}</b> <span class="tag" style="background:${$('status').style.background}">${$('status').textContent}</span> · raised ${inc.clk}</div>
+    <div><b>#${inc.id}</b> <span class="tag" style="background:${inc.persisted ? '#166534' : '#7c3aed'}">${inc.persisted ? 'persisted' : 'session only'}</span> <span class="tag" style="background:${$('status').style.background}">${$('status').textContent}</span> · raised ${inc.clk}</div>
     <div style="margin-top:4px"><b>Where:</b> Gate A kerb, eastbound kerb lane (${span})</div>
     <div><b>Source:</b> ${s.source === 'track' ? 'CAM 1 tracker · YOLO detections + IoU tracks' : 'simulator ground truth'}</div>
     ${inc.kind === 'breakdown' ? '<div><b>Priority:</b> P1 · bus breakdown (not a kerb obstruction)</div>' : ''}
@@ -1506,6 +1561,7 @@ function hud(s) {
 function confirmIncident(auto) {
   if (!inc || inc.confirmed) return false;
   inc.confirmed = true; inc.confirmT = t; inc.noClip = !(clip && clip.done);
+  persistEvent(inc, 'confirmed');
   METRICS.verified++; METRICS.time_to_verify_s.push(+((t - inc.t0)).toFixed(1)); METRICS.interventions.confirm++;
   if (!auto && !STAGE) { LONG_S = Math.max(60, LONG_S * .95); persistLongS(); }
   tl(`Warden confirmed${inc.noClip ? ' (before the clip arrived)' : ' after watching the clip'} · advisory sign ON`);
@@ -2219,6 +2275,7 @@ function mainLoop(now) {
   perfMain = performance.now() - rm0;
   if (PERF) { perfT += dt; if (perfT > .5) { perfT = 0; updatePerf(); } }
 }
+loadPersistHistory();
 if (params.get('probe') !== null) probeMain();
 else if (params.get('split') !== null) splitRecorded();
 else if (params.get('shift') !== null) shiftMain();

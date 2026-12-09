@@ -10,6 +10,7 @@ Hardening vs serve.py:
 """
 import gzip
 import http.server
+import json
 import os
 import secrets
 import threading
@@ -24,6 +25,9 @@ PORT = int(os.environ.get("PORT", "8097"))
 ALLOW_SAVE = os.environ.get("ALLOW_SAVE") == "1"
 YOLO_GAP = float(os.environ.get("YOLO_GAP", "0.4"))
 MAX_BODY = 3 * 1024 * 1024
+INC_BODY = 32 * 1024
+DATA_DIR = os.path.join(ROOT, "data")
+INC_FILE = os.path.join(DATA_DIR, "incidents.jsonl")
 GZIP_EXT = (".html", ".js", ".json", ".css", ".svg")
 
 _lock = threading.Lock()
@@ -83,12 +87,97 @@ class H(http.server.SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
         super().end_headers()
 
+    def _inc_read(self):
+        if not os.path.isfile(INC_FILE):
+            return []
+        out = []
+        with open(INC_FILE, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    out.append(json.loads(line))
+                except ValueError:
+                    continue
+        return out
+
+    def _inc_append(self, obj):
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(INC_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n")
+
+    def _inc_post(self):
+        n = int(self.headers.get("Content-Length", 0))
+        if n > INC_BODY:
+            self.send_error(413, "incident too large")
+            return
+        raw = self.rfile.read(n)
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+        except Exception:
+            self.send_error(400, "invalid json")
+            return
+        if not isinstance(obj, dict):
+            self.send_error(400, "object required")
+            return
+        with _lock:
+            rows = self._inc_read()
+            existing = set()
+            highest = 0
+            for r in rows:
+                try:
+                    rid = int(r.get("id", 0)); existing.add(rid); highest = max(highest, rid)
+                except (TypeError, ValueError):
+                    pass
+            try:
+                cid = int(obj.get("id"))
+            except (TypeError, ValueError):
+                cid = None
+            if cid is not None and cid in existing:
+                obj["id"] = cid                  # continuation of a known incident
+            else:
+                obj["id"] = highest + 1          # new id, assigned server-side
+            self._inc_append(obj)
+        body = json.dumps({"ok": True, "id": obj["id"]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _inc_get(self, path):
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        rows = self._inc_read()
+        if path.startswith("/incidents/"):
+            try:
+                want = int(path.rsplit("/", 1)[1])
+            except ValueError:
+                self.send_error(400, "id required")
+                return
+            rows = [r for r in rows if r.get("id") == want]
+        else:
+            try:
+                limit = max(0, min(200, int(q.get("limit", ["50"])[0])))
+            except ValueError:
+                limit = 50
+            rows = rows[-limit:] if limit else []
+        body = json.dumps(rows, ensure_ascii=False).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     # ---------- GET with gzip ----------
     def do_GET(self):
         self._strip_prefix()
         if not self._gate():
             return
         path = urllib.parse.urlparse(self.path).path
+        if path == "/incidents" or path.startswith("/incidents/"):
+            self._inc_get(path)
+            return
         if path in ("/", ""):
             path = "/index.html"
         fs = os.path.normpath(os.path.join(ROOT, path.lstrip("/")))
@@ -118,6 +207,9 @@ class H(http.server.SimpleHTTPRequestHandler):
         self._strip_prefix()
         if not self._gate():
             return
+        if urllib.parse.urlparse(self.path).path.startswith("/incidents"):
+            self.send_error(405, "method not allowed")
+            return
         if not ALLOW_SAVE:
             self.send_error(403, "writes disabled (set ALLOW_SAVE=1)")
             return
@@ -141,7 +233,11 @@ class H(http.server.SimpleHTTPRequestHandler):
         self._strip_prefix()
         if not self._gate():
             return
-        if not self.path.startswith("/yolo"):
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/incidents":
+            self._inc_post()
+            return
+        if not path.startswith("/yolo"):
             self.send_error(404)
             return
         n = int(self.headers.get("Content-Length", 0))
@@ -178,6 +274,16 @@ class H(http.server.SimpleHTTPRequestHandler):
         finally:
             with _lock:
                 _yolo_busy[0] = False
+
+    def do_DELETE(self):
+        self._strip_prefix()
+        if urllib.parse.urlparse(self.path).path.startswith("/incidents"):
+            self.send_error(405, "method not allowed")
+            return
+        self.send_error(404)
+
+    def do_PATCH(self):
+        self.do_DELETE()
 
     def log_message(self, fmt, *args):  # noqa: A002
         print(time.strftime("%H:%M:%S"), self.address_string(), fmt % args, flush=True)
