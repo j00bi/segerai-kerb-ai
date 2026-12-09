@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Station Kerb Safety — AI NXT 2026 · Challenge 02</title>
+<title>SegeraAI — AI NXT 2026 · Challenge 02</title>
 <style>
   :root { --s: 1; --bg:#0b1220; --panel:#121c2e; --line:#243044; --ink:#e2e8f0; --mut:#94a3b8; --cy:#38bdf8; --am:#f59e0b; --gr:#22c55e; --rd:#ef4444; }
   * { box-sizing: border-box; }
@@ -66,7 +66,7 @@
   <!-- 1 TITLE -->
   <section class="slide on">
     <div class="kicker">AI NXT 2026 · Challenge 02 · Safer Urban Mobility</div>
-    <h1>Station Kerb Safety</h1>
+    <h1>SegeraAI</h1>
     <div class="lead" style="font-size:36px; max-width:1560px; color:#e2e8f0">
       AI-assisted detection and coordinated response for public-transport access obstructions.
     </div>
@@ -146,7 +146,7 @@
     </div>
     <div class="callout" style="margin-top:18px">
       <b>Camera-only gate, verified:</b> <span class="cy">?source=track&amp;mask=1</span> opened an incident from tracked dwell —
-      score 0.82, 2 tracks ≥ 120 s (longest 145 s) — with simulator state masked.
+      score 0.82, 2 tracks ≥ 120 s (longest 145-sec) — with simulator state masked.
     </div>
     <div class="mut" style="margin-top:12px; font-size:18.5px">
       Detector gap: 2-class model (car, bus) — all pedestrian misses are <b>visible_no_detection</b>;
@@ -268,6 +268,13 @@
         </div>
       </div>
     </div>
+    <div class="callout" style="margin-top:14px; border-color:var(--gr)">
+      Demo: <b>?test=breakdown</b> priority path (hazard lights, no boarding, buses behind alerted) ·
+      one alert pushed to <b>warden phone + entrance sign + driver tablet</b> — all simulated.
+    </div>
+    <div style="margin-top:10px">
+      <span class="chip">WATCH (yellow)</span><span class="chip">INCIDENT (red)</span><span class="chip">CRITICAL (red — bus in lane, doors open)</span>
+    </div>
     <div class="foot"><span>Bus delay is a trade-off, not a win — it got worse by 1.0 s. Traffic simulated; network modelled.</span><span>7 / 8</span></div>
   </section>
 
@@ -300,7 +307,7 @@
       Every number in this deck traces to a prototype run or a repo artifact.
       Method and raw metrics: <b>docs/BASELINE.md</b> · prototype/metrics_*_7.json.
     </div>
-    <div class="foot"><span>Station Kerb Safety · AI NXT 2026 · Challenge 02</span><span>8 / 8</span></div>
+    <div class="foot"><span>SegeraAI · AI NXT 2026 · Challenge 02</span><span>8 / 8</span></div>
   </section>
 
 </div>

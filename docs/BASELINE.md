@@ -8,7 +8,7 @@ Mode C is a placeholder: it is byte-identical in behaviour to B.
 ## Method
 
 - Fixed step 1/30; 300 s of run time = **1,799.8 sim-s** per run (traffic clock ×6).
-- Identical scenario in every mode: up to 3 pick-up cars injected at the bay mouth at t = 60 s.
+- Identical scenario in every mode: up to 3 pick-up cars injected at the bay mouth at t = 1 min.
 - Mode A: detection runs, no alert, no intervention.
 - Modes B/C: incident opens from the learned verifier; auto-confirm at t0 + 2 s,
   dispatch at t0 + 4 s; warden moves long waiters along.
@@ -45,7 +45,7 @@ pedestrian-spawn change and are superseded.
   No alert raised.”
 - Camera-only gate (`?source=track&mask=1`, seed 7): incident opened from tracked dwell,
   score 0.82, 2 tracks ≥ 120 s (longest 145.2 s), simulator state masked.
-- Mode A with injection: no incident after 45 s, score 0.30, response controls disabled.
+- Mode A with injection: no incident after a 45-s wait, score 0.30, response controls disabled.
 - `?source=sim&mask=1`: no incident, score 0.00 — confirms the mask empties sim signals.
 
 ## Limits
@@ -113,5 +113,21 @@ to match on 2026-12-09.
   tracked bus stopped in lane with visibility limited, closed as `cleared after escalation`.
 - Log filter: default shows incident/AI/action lines only; `full log` expands the rest.
 - Legend: `Real AI = YOLO + tracker + verifier · Rules = zones/dwell · Simulated = traffic, network, bus-hold mechanic`.
+
+## Locked decisions (2026-12-09)
+
+- One threshold policy: **20 s** early warning on tracked bay-mouth dwell, **120 s** incident.
+- **Gate B only** in the running app; Gate C is roadmap text only.
+- Evidence wording: `snapshot and clip captured, faces not identifiable at this resolution`.
+  No face/plate detector, no implied AI blurring.
+- Levels: **WATCH / INCIDENT / CRITICAL** (yellow / red / red), CRITICAL reserved for
+  bus in lane with doors open.
+- Layers: **SENSE → JUDGE → GATE (human) → ACT**. One camera source; no multi-sensor
+  agreement or freshness claims.
+- New demo features: `?test=breakdown` (hazard lights, no boarding, priority alert,
+  buses behind alerted, recovery state) and one alert pushed to warden phone, entrance
+  sign and driver tablet (all simulated).
+- Name: **SegeraAI** on the page, deck, infographic and footers.
+
 
 

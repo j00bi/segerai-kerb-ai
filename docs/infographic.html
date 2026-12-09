@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SegeraAI — AI NXT 2026</title>
+<style>
+  :root{
+    --bg:#0b1220; --panel:#121c2e; --panel2:#0e1727; --line:#243044;
+    --ink:#e2e8f0; --mut:#94a3b8; --cy:#38bdf8; --am:#f59e0b; --gr:#22c55e; --rd:#ef4444;
+  }
+  *{box-sizing:border-box;}
+  html,body{
+    margin:0; padding:0; background:var(--bg); color:var(--ink);
+    font-family:"Noto Sans","Liberation Sans",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  body{width:1920px; height:1080px; overflow:hidden;}
+  .panel{
+    position:relative; width:1920px; height:1080px; overflow:hidden;
+    padding:30px 52px 18px;
+    display:grid; grid-template-rows:70px 128px 188px 108px 1fr 144px 28px; gap:9px;
+    background:
+      radial-gradient(1200px 600px at 85% -10%, #16233a 0%, transparent 60%),
+      radial-gradient(900px 500px at -10% 110%, #101a2b 0%, transparent 55%),
+      var(--bg);
+    -webkit-print-color-adjust:exact; print-color-adjust:exact;
+  }
+  .num{font-variant-numeric:tabular-nums;}
+
+  /* ---------- header ---------- */
+  .hdr{display:flex; justify-content:space-between; align-items:flex-end; gap:40px; min-width:0;}
+  .kicker{font-size:16px; letter-spacing:.18em; text-transform:uppercase; color:var(--cy); font-weight:700;}
+  h1{font-size:38px; line-height:1.1; margin:7px 0 0; letter-spacing:-.015em; font-weight:800; white-space:nowrap;}
+  .hdr-right{text-align:right; padding-bottom:3px; flex:none;}
+  .loc{font-size:18px; font-weight:600;}
+  .hdr-sub{font-size:16px; color:var(--mut); margin-top:4px;}
+
+  /* ---------- block scaffolding ---------- */
+  .block{position:relative; min-width:0;}
+  .bhead{display:flex; justify-content:space-between; align-items:baseline; height:22px; margin-bottom:6px; gap:24px;}
+  .blabel{font-size:16px; letter-spacing:.16em; text-transform:uppercase; color:var(--cy); font-weight:700; white-space:nowrap;}
+  .bnote{font-size:16px; color:var(--mut); white-space:nowrap;}
+
+  /* ---------- 01 chain ---------- */
+  .chain{display:grid; grid-template-columns:1fr 34px 1fr 34px 1fr 34px 1fr; height:100px;}
+  .step{
+    position:relative; background:var(--panel); border:1px solid var(--line);
+    border-radius:12px; padding:10px 16px; min-width:0; overflow:hidden;
+    display:flex; flex-direction:column; justify-content:center;
+  }
+  .step .n{
+    position:absolute; right:13px; top:9px; font-size:21px; font-weight:800;
+    color:rgba(56,189,248,.22); letter-spacing:-.02em;
+  }
+  .step h3{margin:0 0 6px; font-size:19px; line-height:1.2; letter-spacing:-.01em; padding-right:34px;}
+  .step p{margin:0; font-size:16px; line-height:1.35; color:#cbd5e1; max-width:330px;}
+  .step.hot{border-color:#4a3a14; background:linear-gradient(180deg,#1a1a1c 0%,#141a26 100%);}
+  .step.hot h3{color:#fde68a;}
+  .step.hot p b{color:#fcd34d;}
+  .arrow{display:flex; align-items:center; justify-content:center; color:var(--cy); font-size:22px; font-weight:700;}
+
+  /* ---------- 02 detect ---------- */
+  .detect{background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:5px 18px;}
+  .drow{
+    display:grid; grid-template-columns:24px 356px 1fr 196px; align-items:center;
+    height:32px; border-bottom:1px solid #1b2639; font-size:18px; min-width:0;
+  }
+  .drow:last-child{border-bottom:0;}
+  .dmark{width:8px; height:8px; border-radius:50%; background:var(--am);}
+  .drow.crit .dmark{background:var(--rd);}
+  .dname{font-weight:700; white-space:nowrap;}
+  .drule{color:#cbd5e1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .state{
+    justify-self:end; font-size:16px; font-weight:700; letter-spacing:.05em;
+    padding:2px 8px; border-radius:5px; border:1px solid; white-space:nowrap;
+  }
+  .s-watch{color:#fcd34d; border-color:#5a4413; background:rgba(245,158,11,.08);}
+  .s-inc{color:#fdba74; border-color:#5c3a16; background:rgba(249,115,22,.08);}
+  .s-crit{color:#fca5a5; border-color:#5c2020; background:rgba(239,68,68,.10);}
+  .footnote{font-size:16px; color:var(--mut); line-height:1.2; margin-top:2px;}
+  .footnote b{color:#cbd5e1; font-weight:600;}
+
+  /* ---------- 03 pipeline ---------- */
+  .pipe{display:grid; grid-template-columns:1fr 26px 1fr 26px 1fr 26px 1fr 26px 1fr 30px 1.16fr; height:80px; align-items:stretch;}
+  .pbox{background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:9px 12px; min-width:0; overflow:hidden;}
+  .pbox b{display:block; font-size:17px; line-height:1.15; margin-bottom:4px; letter-spacing:-.005em; white-space:nowrap;}
+  .pbox span{display:block; font-size:16px; line-height:1.25; color:var(--mut);}
+  .pbox.out{border-color:#2f5b78; background:#0e1c2c;}
+  .pbox.out b{color:var(--cy);}
+
+  /* ---------- 04 5G ---------- */
+  .g5{
+    background:linear-gradient(180deg,#101c2f 0%,#0d1524 100%);
+    border:1px solid #2a3b52; border-radius:14px; padding:13px 20px 11px;
+    display:flex; flex-direction:column; justify-content:space-between; min-height:0; overflow:hidden;
+  }
+  .g5 .bhead{height:30px; margin-bottom:0;}
+  .g5 .bnote{display:flex; gap:10px; align-items:center;}
+  .vchip{font-size:16px; font-weight:700; padding:1px 8px; border-radius:5px; border:1px solid; white-space:nowrap; line-height:1.25;}
+  .v5{color:#86efac; border-color:#2c5c3a; background:rgba(34,197,94,.09);}
+  .v4{color:#fca5a5; border-color:#5c2020; background:rgba(239,68,68,.09);}
+
+  .tl{position:relative; height:152px; margin-top:2px; flex:none;}
+  .band{
+    position:absolute; top:38px; height:30px; border-radius:4px;
+    display:flex; align-items:center; justify-content:center;
+    font-size:16px; font-weight:700; letter-spacing:.09em; text-transform:uppercase;
+  }
+  .band.alert{left:0; width:20%; background:rgba(148,163,184,.10); color:#cbd5e1;}
+  .band.proof{left:20%; width:47.5%; background:rgba(34,197,94,.14); color:#86efac;}
+  .band.late{left:67.5%; width:32.5%; background:rgba(239,68,68,.14); color:#fca5a5;}
+  .axis{position:absolute; left:0; right:0; top:68px; height:1px; background:#31415a;}
+  .deadline{position:absolute; left:67.5%; top:16px; height:52px; border-left:1px dashed rgba(226,232,240,.45);}
+
+  .mk{position:absolute; top:0; height:152px; width:0; color:var(--mut);}
+  .mk .dot{position:absolute; top:62px; left:-6px; width:12px; height:12px; border-radius:50%; background:currentColor; border:2px solid #0d1524;}
+  .mk .stem{position:absolute; top:74px; left:0; width:1px; height:20px; background:currentColor; opacity:.55;}
+  .mk .lab{position:absolute; top:98px; width:230px;}
+  .mk .lname{font-size:18px; font-weight:700; line-height:1.2; color:currentColor;}
+  .mk .lval{font-size:16px; line-height:1.25; color:#94a3b8; margin-top:2px;}
+  .mk.warn{left:0; color:var(--am);}
+  .mk.warn .lab{left:0; text-align:left;}
+  .mk.five{left:20%; color:var(--gr);}
+  .mk.five .lab{left:-115px; text-align:center;}
+  .mk.door{left:67.5%; color:var(--ink);}
+  .mk.door .lab{left:-115px; text-align:center;}
+  .mk.door .dot{width:16px; height:16px; left:-8px; top:60px;}
+  .mk.four{left:100%; color:var(--rd);}
+  .mk.four .lab{left:-230px; text-align:right;}
+
+  .cap{margin:0; font-size:19px; line-height:1.35; color:#cbd5e1; max-width:1640px;}
+  .cap b{color:var(--ink); font-weight:700;}
+  .rates{margin:4px 0 0; font-size:16px; line-height:1.2; color:var(--mut);}
+
+  /* ---------- 05 impact ---------- */
+  .impact{display:grid; grid-template-columns:1fr 1fr 1fr 1.2fr 1.85fr; grid-template-rows:1fr; height:116px; border-top:1px solid var(--line); border-bottom:1px solid var(--line);}
+  .stat{padding:10px 18px 8px; border-right:1px solid #1b2639; min-width:0; overflow:hidden;}
+  .stat .big{font-size:29px; font-weight:800; line-height:1.05; letter-spacing:-.02em; white-space:nowrap;}
+  .stat .lbl{font-size:16px; color:var(--mut); line-height:1.25; margin-top:4px;}
+  .caveat{
+    padding:9px 16px; border-left:2px solid var(--am);
+    background:rgba(245,158,11,.055); font-size:16px; line-height:1.32; color:#cbd5e1;
+    display:flex; align-items:center; min-width:0;
+  }
+  .caveat b{color:#fcd34d; font-weight:700;}
+
+  /* ---------- footer ---------- */
+  .foot{display:flex; justify-content:space-between; align-items:center; border-top:1px solid var(--line); padding-top:7px; font-size:16px; color:var(--mut); gap:30px;}
+  .legend{white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .legend b{color:#cbd5e1; font-weight:600;}
+  .src{white-space:nowrap; flex:none;}
+
+  @media print{
+    @page{size:1920pt 1080pt; margin:0;}
+    html,body{width:1920pt; height:1080pt; overflow:hidden; background:var(--bg);}
+    .panel{transform:scale(1.3333333); transform-origin:top left;}
+  }
+</style>
+</head>
+<body>
+<div class="panel">
+
+  <!-- HEADER -->
+  <header class="hdr">
+    <div>
+      <div class="kicker">SegeraAI · AI NXT 2026 · Challenge 02 · Safer Urban Mobility</div>
+      <h1>A held bay puts passengers on the carriageway</h1>
+    </div>
+    <div class="hdr-right">
+      <div class="loc">KL Sentral · Gate A pick-up kerb</div>
+      <div class="hdr-sub">Camera + edge AI · verified incident · one operator card</div>
+    </div>
+  </header>
+
+  <!-- 01 THE CHAIN -->
+  <section class="block">
+    <div class="bhead">
+      <div class="blabel">01 · The chain</div>
+      <div class="bnote">One blocked bay, four consequences</div>
+    </div>
+    <div class="chain">
+      <div class="step">
+        <div class="n">01</div>
+        <h3>Car holds the bay mouth</h3>
+        <p>A private car, taxi or e-hailing driver waits in the bus bay.</p>
+      </div>
+      <div class="arrow">→</div>
+      <div class="step">
+        <div class="n">02</div>
+        <h3>Bus cannot dock</h3>
+        <p>It stops in the live lane instead of the bay.</p>
+      </div>
+      <div class="arrow">→</div>
+      <div class="step hot">
+        <div class="n">03</div>
+        <h3>Passengers step onto the carriageway</h3>
+        <p><b class="num">5.0 s</b> after the doors open.</p>
+      </div>
+      <div class="arrow">→</div>
+      <div class="step">
+        <div class="n">04</div>
+        <h3>Lane jams, buses run late</h3>
+        <p>Traffic behind the stopped bus backs up.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 02 WHAT WE DETECT -->
+  <section class="block">
+    <div class="bhead">
+      <div class="blabel">02 · What we detect</div>
+      <div class="bnote">Plain-language rules, four situations</div>
+    </div>
+    <div class="detect">
+      <div class="drow">
+        <div class="dmark"></div>
+        <div class="dname">Bay-mouth hold</div>
+        <div class="drule">≥20 s with a bus due → early warning · ≥120 s → incident</div>
+        <div class="state s-watch">WATCH → INCIDENT</div>
+      </div>
+      <div class="drow">
+        <div class="dmark"></div>
+        <div class="dname">Berth still occupied on arrival</div>
+        <div class="drule">The bus arrives and the berth is held ≥120 s</div>
+        <div class="state s-inc">INCIDENT</div>
+      </div>
+      <div class="drow">
+        <div class="dmark"></div>
+        <div class="dname">Pick-up queue spills onto the zebra</div>
+        <div class="drule">Any car on the crossing ≥20 s</div>
+        <div class="state s-inc">INCIDENT</div>
+      </div>
+      <div class="drow crit">
+        <div class="dmark"></div>
+        <div class="dname">Bus stopped in the lane, doors open</div>
+        <div class="drule">Hold unloading; passengers are exposed now</div>
+        <div class="state s-crit">CRITICAL</div>
+      </div>
+    </div>
+    <div class="footnote"><b>Thresholds are assumed and configurable. A human always decides — we never auto-fine.</b></div>
+  </section>
+
+  <!-- 03 HOW IT WORKS -->
+  <section class="block">
+    <div class="bhead">
+      <div class="blabel">03 · How it works</div>
+      <div class="bnote">Real inference on rendered frames · traffic is simulated</div>
+    </div>
+    <div class="pipe">
+      <div class="pbox"><b>Camera frame</b><span>640×360 · every 600 ms</span></div>
+      <div class="arrow">→</div>
+      <div class="pbox"><b>Fine-tuned YOLO11n</b><span>mAP50 0.932 · 69–125 ms/frame</span></div>
+      <div class="arrow">→</div>
+      <div class="pbox"><b>IoU tracker</b><span>persistent IDs · per-ID dwell</span></div>
+      <div class="arrow">→</div>
+      <div class="pbox"><b>Zone + dwell rules</b><span>bay mouth · berth · zebra</span></div>
+      <div class="arrow">→</div>
+      <div class="pbox"><b>Learned verifier</b><span>θ 0.80 · F1 0.781</span></div>
+      <div class="arrow">→</div>
+      <div class="pbox out"><b>Operator card</b><span>where · cause · evidence · action</span></div>
+    </div>
+  </section>
+
+  <!-- 04 THE 5G POINT -->
+  <section class="g5">
+    <div class="bhead">
+      <div class="blabel">04 · The 5G point</div>
+      <div class="bnote">
+        <span class="vchip v5">5G · 34.2 s early</span>
+        <span class="vchip v4">4G · 23.4 s late</span>
+      </div>
+    </div>
+
+    <div class="tl">
+      <div class="band alert">Alert only</div>
+      <div class="band proof">Video proof in time</div>
+      <div class="band late">Video proof late</div>
+      <div class="axis"></div>
+      <div class="deadline"></div>
+
+      <div class="mk warn">
+        <div class="dot"></div><div class="stem"></div>
+        <div class="lab">
+          <div class="lname">warning</div>
+          <div class="lval num">48.6 s before doors</div>
+        </div>
+      </div>
+
+      <div class="mk five">
+        <div class="dot"></div><div class="stem"></div>
+        <div class="lab">
+          <div class="lname">clip arrives on 5G</div>
+          <div class="lval num">34.2 s before doors</div>
+        </div>
+      </div>
+
+      <div class="mk door">
+        <div class="dot"></div><div class="stem"></div>
+        <div class="lab">
+          <div class="lname">doors open</div>
+          <div class="lval">the deadline</div>
+        </div>
+      </div>
+
+      <div class="mk four">
+        <div class="dot"></div><div class="stem"></div>
+        <div class="lab">
+          <div class="lname">clip arrives on 4G</div>
+          <div class="lval num">23.4 s after doors</div>
+        </div>
+      </div>
+    </div>
+
+    <p class="cap">The alert text is small and 4G sends it fine. <b>The heavy thing is the video that proves it</b>, so the question is whether the proof lands before the doors open.</p>
+    <p class="rates">Rates are modelled placeholders: 15 MB clip at 50 Mbps (5G) vs 10 Mbps (4G).</p>
+  </section>
+
+  <!-- 05 IMPACT -->
+  <section class="block">
+    <div class="bhead">
+      <div class="blabel">05 · Impact</div>
+      <div class="bnote">Matched pair · five-seed bench</div>
+    </div>
+    <div class="impact">
+      <div class="stat">
+        <div class="big num">48.8 → 0</div>
+        <div class="lbl">person-seconds of exposure prevented · hold unloading</div>
+      </div>
+      <div class="stat">
+        <div class="big num">+1.0 s</div>
+        <div class="lbl">bus delay cost of that hold</div>
+      </div>
+      <div class="stat">
+        <div class="big num">1 in 272</div>
+        <div class="lbl">false alarms in normal / decoy windows</div>
+      </div>
+      <div class="stat">
+        <div class="big num">360.9 → 213.1 s</div>
+        <div class="lbl">kerb obstruction · <b class="gr" style="color:#22c55e">−41.0 %</b></div>
+      </div>
+      <div class="caveat">
+        <div><b>Caveat, not a clean win:</b> reactive-only response is <b>+11.6 %</b> bus delay and <b>+18.9 %</b> exposure worse; 5 seeds, ranges overlap.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- FOOTER -->
+  <footer class="foot">
+    <div class="legend"><b>Real AI</b> = detector + tracker + verifier · <b>Rules</b> = zones and dwell thresholds · <b>Simulated</b> = traffic, network speeds, hold-unloading mechanic</div>
+    <div class="src">SegeraAI · Numbers: docs/BASELINE.md</div>
+  </footer>
+
+</div>
+</body>
+</html>

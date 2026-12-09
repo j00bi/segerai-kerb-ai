@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Station Kerb Safety · AI NXT 2026 prototype</title>
+<title>SegeraAI · AI NXT 2026 prototype</title>
 <style>
   body{margin:0;overflow:hidden;background:#0f172a;font-family:system-ui,Segoe UI,sans-serif;color:#e2e8f0}
   .panel{background:#1e293be6;border-radius:12px;padding:11px 13px;font-size:12.5px;box-shadow:0 6px 24px #0009}
@@ -37,6 +37,8 @@
   .minor{display:none} body.full-log .minor{display:block}
   #legend{position:absolute;left:10px;bottom:6px;font-size:11.5px;color:#94a3b8;background:#0f172acc;padding:4px 9px;border-radius:6px;z-index:6}
   #simPanel{border:1px dashed #f59e0b}
+  .dev{border-top:1px solid #334155;padding:5px 0;font-size:11.5px}
+  .dev:first-of-type{border-top:0}
   body.fullcam #yolo{right:0;bottom:0;width:100vw;height:100vh;border-radius:0}
   body.fullcam #yoloCap{left:12px;right:auto;bottom:12px;top:auto;font-size:13px}
 </style>
@@ -50,7 +52,7 @@
 <body>
 
 <div id="hud" class="panel">
-  <h3>Station X (KL) · Gate A kerb</h3>
+  <h3>SegeraAI · Station X (KL) · Gate A kerb</h3>
   <div id="status">NORMAL</div>
   <div class="row"><span>Clock (traffic ×6)</span><span id="clk">-</span></div>
   <div class="row"><span>Next train</span><span id="trn">-</span></div>
@@ -69,6 +71,8 @@
   <div class="row"><span>Passengers on carriageway</span><span id="pr">0</span></div>
   <div class="row"><span>Advisory sign</span><span id="sg">OFF</span></div>
   <div class="row" id="modeRow" style="display:none"><span>Run mode</span><span id="modeV">-</span></div>
+  <div class="muted" style="margin-top:6px">Levels: WATCH (yellow) · INCIDENT (red) · CRITICAL (red — bus in lane, doors open)</div>
+  <div class="muted">SENSE → JUDGE → GATE (human) → ACT</div>
   <div class="btns">
     <button id="bInj" class="b-red">Inject: cars waiting at bay mouth</button>
     <button id="bConf" class="b-blue" disabled>Warden: confirm</button>
@@ -103,9 +107,15 @@
     <div id="simBody" class="muted">-</div>
     <button id="bSimHide" class="b-gray" style="margin-top:6px">hide panel</button>
   </div>
+  <div class="panel" id="devices">
+    <h4>One alert · three devices <span class="muted">(simulated)</span></h4>
+    <div class="dev"><b>Warden phone</b><div id="devWarden" class="muted">standby</div></div>
+    <div class="dev"><b>Entrance sign</b><div id="devSign" class="muted">IDLE</div></div>
+    <div class="dev"><b>Driver tablet</b><div id="devTablet" class="muted">standby</div></div>
+  </div>
   <div class="panel"><h4>Verifier (learned)</h4><div id="cm" class="muted">no weights — legacy rule active</div></div>
   <div class="panel">
-    <h4>Network: where 5G / 4G is used</h4>
+    <h4>Network: where 5G / 4G is used · <span class="muted">network slice (simulated)</span></h4>
     <div class="mode">Site uplink: <button id="m5" class="b-blue on">5G</button> <button id="m4" class="b-gray">4G</button></div>
     <div class="muted" style="margin:4px 0 6px">Uplink speeds are <b>assumed placeholders</b> (5G 50 Mbps, 4G 10 Mbps). Replace them with your measured values.</div>
     <table>
@@ -391,7 +401,7 @@ function trackFeatures() {
 }
 
 /* ============ bus decision + risk instrumentation ============ */
-let stageWarn = null, stageStop = null;
+let stageWarn = null, stageStop = null, recoveredUntil = 0;
 const BUS_LEN = 5.2;
 function freeGapAtMouth(bus) {
   const a = bus.x - 2, b = bus.x + 8;          // 10 m merge window ahead of the bus
@@ -885,6 +895,7 @@ function busLogic(v, L, gap, dt) {
       } break;
     case 'inlaneStop':
       v.stopT += dt; v.hold = true;
+      if (v.breakdown) break;                        // breakdown: no boarding, wait for recovery
       if (v.stopT > 5 && !peds.some(p => p.bus === v && onCarriage(p))) { v.hold = false; v.stopX = null; v.phase = 'go'; }
       break;
     case 'stuck':
@@ -927,6 +938,14 @@ function openIncident(longW, busBlk, onRoad, bayMouth) {
   tl(`Evidence clip upload started (${net}, modelled ${clip.dur.toFixed(1)} s)`);
 }
 function tl(m) { if (inc) inc.tl.unshift(`${clock()} · ${m}`); }
+function openBreakdownIncident(bus) {
+  inc = { id: ++incN, t0: t, warnT: t, clk: clock(), confirmed: false, confirmT: null, tl: [], mode: MODE, kind: 'breakdown' };
+  METRICS.incidents++;
+  log(`🚨 PRIORITY P1 · bus breakdown — lane blocked, no boarding. Incident #${inc.id}.`);
+  tl('Priority P1 · bus breakdown — lane blocked, no boarding');
+  clip = { start: t, dur: uploadTime(), done: false, net };
+  tl(`Evidence clip upload started (${net}, modelled ${clip.dur.toFixed(1)} s)`);
+}
 function closeIncident(reason) {
   log(`✅ Incident #${inc.id} closed (${reason}). Open for ${((t - inc.t0) * TS / 60).toFixed(1)} min of traffic time.`);
   history.push({ id: inc.id, outcome: reason, dur: (t - inc.t0) * TS / 60 });
@@ -956,7 +975,7 @@ function engine(dt) {
     bayMouth = trk.mouthBlocked;
     onRoad = 0;                                         // fine-tuned detector has no pedestrian class
     if (STAGE) {
-      if (!stageWarn && trk.mouthDwellMax >= 30) {
+      if (!stageWarn && trk.mouthDwellMax >= 20) {
         stageWarn = { t, sim: +(t * TS).toFixed(1), wall: +(performance.now() / 1000).toFixed(1) };
         log(`🟠 WATCH · early warning — tracked bay-mouth blockage ${trk.mouthDwellMax | 0} s${trk.busSeen ? ', bus in view' : ', bus not yet in view'} (before it stops)`);
       }
@@ -1027,10 +1046,15 @@ function engine(dt) {
   if (parkedZone.length && !kerbLost) state = 'NORMAL · drop-offs';
   if (busBlk && !kerbLost) state = 'WATCH · bus in lane (short stops)';
   if (kerbLost) state = 'WATCH · kerb lane lost';
-  if (inc) state = !inc.confirmed ? 'UNVERIFIED · AWAIT WARDEN' : (busBlk || onRoad > 0) ? 'CRITICAL' : 'VERIFIED · HIGH';
+  if (inc) {
+    if (inc.kind === 'breakdown') state = 'INCIDENT · bus breakdown';
+    else state = !inc.confirmed ? 'INCIDENT · awaiting warden'
+      : ((busBlk && busState && busState.doorState === 'open') || onRoad > 0) ? 'CRITICAL' : 'INCIDENT · confirmed';
+  }
+  if (!inc && t < recoveredUntil) state = 'RECOVERED';
   if (!inc && risk.visibility !== 'clear') state = 'WATCH · visibility limited';
   if (STAGE && stageWarn && !stageStop && !inc) state = 'WATCH · early warning';
-  const col = { 'NORMAL': '#16a34a', 'NORMAL · drop-offs': '#16a34a', 'WATCH · kerb lane lost': '#ca8a04', 'WATCH · bus in lane (short stops)': '#a16207', 'WATCH · visibility limited': '#b45309', 'WATCH · early warning': '#b45309', 'UNVERIFIED · AWAIT WARDEN': '#7c3aed', 'VERIFIED · HIGH': '#ea580c', 'CRITICAL': '#dc2626' };
+  const col = { 'NORMAL': '#16a34a', 'NORMAL · drop-offs': '#16a34a', 'WATCH · kerb lane lost': '#ca8a04', 'WATCH · bus in lane (short stops)': '#a16207', 'WATCH · visibility limited': '#b45309', 'WATCH · early warning': '#b45309', 'RECOVERED': '#16a34a', 'INCIDENT · awaiting warden': '#dc2626', 'INCIDENT · confirmed': '#dc2626', 'INCIDENT · bus breakdown': '#dc2626', 'CRITICAL': '#dc2626' };
   $('status').textContent = state; $('status').style.background = col[state];
 
   const blink = (Math.sin(t * 8) + 1) / 2;
@@ -1042,6 +1066,7 @@ function engine(dt) {
       const lw = v.state === 'parked' && v.parkedT * TS >= LONG_S && !v.gateB;
       v.bodyMat.emissive.set(lw ? 0xf59e0b : 0x000000); v.bodyMat.emissiveIntensity = lw ? .2 + blink * .6 : 0;
     }
+    for (const v of eb) if (v.breakdown) { v.bodyMat.emissive.set(0xf59e0b); v.bodyMat.emissiveIntensity = .3 + blink * .7; }
   } else { roadHL.material.opacity = 0; }
   zebraHL.material.opacity = Math.max(0, zebraHL.material.opacity - dt * .3);
   const on = signOn();
@@ -1205,6 +1230,10 @@ function hud(s) {
     : '-';
   $('pr').textContent = STAGE ? 'unknown (no pedestrian class)' : s.onRoad;
   $('sg').textContent = signOn() ? 'ON (human-confirmed)' : inc ? 'HELD (awaiting confirm)' : 'OFF';
+  const devId = inc ? `#${inc.id} · ${inc.kind === 'breakdown' ? 'bus breakdown' : 'kerb obstruction'}` : null;
+  $('devWarden').textContent = inc ? `${devId} — respond Gate A` : 'standby';
+  $('devSign').textContent = inc ? (inc.kind === 'breakdown' ? `${devId} · BUS BAY BLOCKED — USE BERTH 2` : `${devId} · KEEP BUS BAY CLEAR`) : 'IDLE';
+  $('devTablet').textContent = inc ? `${devId} · Berth 1 blocked, use Berth 2` : 'standby';
   $('bConf').disabled = !(inc && !inc.confirmed); $('bFA').disabled = !(inc && !inc.confirmed);
   $('bDisp').disabled = warden.state === 'going' || warden.state === 'onsite';
   $('bTow').disabled = $('bBarr').disabled = $('bOps').disabled = !inc;
@@ -1240,6 +1269,7 @@ function hud(s) {
     <div><b>#${inc.id}</b> <span class="tag" style="background:${$('status').style.background}">${$('status').textContent}</span> · raised ${inc.clk}</div>
     <div style="margin-top:4px"><b>Where:</b> Gate A kerb, eastbound kerb lane (${span})</div>
     <div><b>Source:</b> ${s.source === 'track' ? 'CAM 1 tracker · YOLO detections + IoU tracks' : 'simulator ground truth'}</div>
+    ${inc.kind === 'breakdown' ? '<div><b>Priority:</b> P1 · bus breakdown (not a kerb obstruction)</div>' : ''}
     ${s.decision ? `<div><b>Bus decision:</b> ${s.decision.cause} · free gap ${s.decision.free_gap_m} m · approach ${s.decision.bus_speed} m/s · decided ${s.decision.sim_s | 0} s</div>` : ''}
     ${s.risk ? (STAGE
       ? `<div><b>Risk:</b> pedestrians unknown (no pedestrian class) · visibility ${s.risk.visibility === 'limited' ? 'limited — no pedestrian class' : 'unknown (no pedestrian class)'}</div>`
@@ -1386,7 +1416,7 @@ function resetSim() {
   t = 0; nextArr = 26; lastArr = -99; arrivalCount = 0; waveLong = 0; lastWaveLong = 0; waveLogged = true;
   decoyUntil = -1; decoyQueue = 0; decoyT = 0; decoyMaxStop = 0; decoyMaxDwell = 0; decoyLogged = true;
   LONG_S = 120; redirect = false; staleUntil = -1; inc = null; incN = 0; clip = null; clearT = 0; verStreak = 0;
-  stageWarn = null; stageStop = null;
+  stageWarn = null; stageStop = null; recoveredUntil = 0;
   timers.wave = 0; timers.bg = 0; timers.thru = 0; timers.wb = 0; timers.bus = 14; timers.zebra = 2;
   Object.assign(warden, { x: -25, z: 7.2, tx: -25, tz: 7.2, state: 'idle', actT: 0, idleT: 0 });
   drawSign(null); drawSign('');
@@ -1508,8 +1538,14 @@ function replayLog(stage, msg) {
   log(`[sim ${clock()} · wall +${wall}s] ${msg}`);
 }
 function scriptSetup() {
-  Object.assign(SCRIPT_ST, { approached: false, warning: false, stopped: false, doors: false, pax: false, operator: false, warnT: null, doorT: null, paxT: null, holdTried: false, occ: false, stoppedCar: false, movingCar: false, urgent: false });
+  Object.assign(SCRIPT_ST, { approached: false, warning: false, stopped: false, doors: false, pax: false, operator: false, warnT: null, doorT: null, paxT: null, holdTried: false, occ: false, stoppedCar: false, movingCar: false, urgent: false, behind: false, recoverT: null });
   window.KERB_REPLAY = { cause: SCRIPT_CAUSE, seed: SEED, stages: [], wall0: performance.now(), done: false };
+  if (TEST === 'breakdown') {
+    SCRIPT_BUS = addVeh(eb, { type: 'bus', lane: 1, intent: 'bus', phase: 'inlane', stopX: 7 });
+    if (SCRIPT_BUS) { SCRIPT_BUS.x = -10; SCRIPT_BUS.v = 3; SCRIPT_BUS.breakdown = true; SCRIPT_BUS.hazard = true; SCRIPT_BUS.g.position.x = -10; }
+    replayLog('bay became unavailable', 'breakdown scenario: bus stops in lane with hazard lights, no boarding');
+    return;
+  }
   const mk = (o, mesh) => { const v = Object.assign({ dir: 1, len: 2.4, v: 0, vmax: 4.8, chg: false, from: 0, lane: 0, p: 0, z: ZL[0], stillT: 0, spawnT: t }, o, mesh); v.g.position.set(v.x, 0, v.z); scene.add(v.g); eb.push(v); return v; };
   if (SCRIPT_CAUSE === 'blocked') {
     for (const x of [1.2, -1.8]) mk({ x, type: 'car', intent: 'pickup', state: 'parked', parkedT: 0, stopX: x, zone0: ZONE0, hold: false }, carMesh(PAL[0]));
@@ -1530,6 +1566,31 @@ function spawnScriptCar(x, lane, v, stopped) {
 function scriptTick(S) {
   const b = SCRIPT_BUS, st = SCRIPT_ST;
   if (!b || window.KERB_REPLAY.done) return;
+  if (TEST === 'breakdown') {
+    if (b.phase === 'inlaneStop' && !inc) {
+      openBreakdownIncident(b);
+      if (!st.behind) {
+        st.behind = true;
+        const f = addVeh(eb, { type: 'bus', lane: 1, intent: 'bus', phase: 'approach' });
+        if (f) f.hold = true;
+        log('🚌 Buses behind alerted — holding at the Gate B approach.');
+      }
+    }
+    if (inc && inc.kind === 'breakdown' && !st.recoverT && b.stopT > 12) {
+      st.recoverT = t;
+      b.breakdown = false; b.hazard = false; b.phase = 'go'; b.stopX = null; b.hold = false;
+      for (const v of eb) if (v.intent === 'bus' && v !== b) v.hold = false;
+      closeIncident('recovered — lane cleared');
+      recoveredUntil = t + 8;
+      log('✅ RECOVERED · bus recovered, lane cleared, buses behind released.');
+      replayLog('recovered', 'bus recovered, lane cleared, buses behind released');
+    }
+    if (st.recoverT && t - st.recoverT > 6 && !window.KERB_REPLAY.done) {
+      replayLog('recovery state', 'recovered state held — lane clear');
+      window.KERB_REPLAY.done = true;
+    }
+    return;
+  }
   if (HOLD_WHEN === 'early' && !st.holdTried && t >= 6) { st.holdTried = true; requestHold(); }
   if (!st.approached && b.x > -16) { st.approached = true; replayLog('bus approached', 'bus approached Gate A in lane 1'); }
   if (!st.warning && (b.warned || b.decision)) {
