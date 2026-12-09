@@ -237,7 +237,10 @@
       <b>Mode C (predictive) is currently identical to B by design.</b> We do not claim a predictive benefit.
       Five seeds (1–5), mean with min–max range: B lowers obstruction but raises bus delay and pedestrian exposure — a trade-off, not a clean win.
     </div>
-    <div class="foot"><span>Files: prototype/metrics_A_7.json · metrics_B_7.json · metrics_C_7.json</span><span>6 / 9</span></div>
+    <div class="mut" style="margin-top:12px; font-size:15px; line-height:1.35">
+      Bench runs the boarding-only pedestrian model; the live demo and ?auto=1 also run bus alighting, so bench and demo are not the same scenario.
+    </div>
+    <div class="foot"><span>Files: prototype/metrics_A_1..5.json · metrics_B_1..5.json</span><span>6 / 9</span></div>
   </section>
 
   <!-- 7 INTERVENTION -->
@@ -254,6 +257,9 @@
           <tr><td>Bus delay (trade-off)</td><td class="num">57.8 s</td><td class="num am">58.8 s <span class="mut">(+1.0)</span></td></tr>
           <tr><td>Warning lead to doors</td><td class="num">48.6 s</td><td class="num">48.6 s</td></tr>
         </table>
+        <p class="mut" style="margin-top:10px; font-size:18px">
+          Alighting is simulated: passengers leaving the bus cross the live lane. With the hold accepted before the doors open, alight_count is 0 — nobody steps off into the lane.
+        </p>
         <p class="mut" style="margin-top:10px; font-size:18px">
           Identical arrivals (same checksum). Hold is a proposed simulation mechanic, not a real operator command.
         </p>
@@ -291,7 +297,7 @@
         <ul class="clean">
           <li>No station CCTV — detector runs on rendered frames</li>
           <li>4G / 5G uplink rates are assumed placeholders</li>
-          <li>One seed (7); no distribution or confidence interval</li>
+          <li>Five seeds only (n=5, ranges shown); no formal significance test. Bus delay and exposure are worse under the reactive policy at n=5 — stated on slide 6, not hidden.</li>
           <li>Predictive mode is stubbed (C = B)</li>
           <li>Barrier and ops-desk actions are audit stubs</li>
           <li>2-class detector: cars and buses; pedestrians are not detected</li>
@@ -328,6 +334,8 @@
         <div class="ev"><b>Second camera resolves occlusion</b> <span class="mut">`?cam2=1` · detection real, camera geometry simulated</span></div>
         <div class="ev"><b>Real-photograph probe</b> <span class="mut">`?probe=1` · domain gap; 1 bus at 0.42 confidence</span></div>
         <div class="ev"><b>QR to the staged demo</b> <span class="mut">generated offline · `docs/qr-panel.png`</span></div>
+        <div class="ev"><b>Zero-click full flow</b> <span class="mut">`?auto=1` · operator gate scripted, banner says so · 7 logged actions</span></div>
+        <div class="ev"><b>CCTV pass rebuilt on one renderer</b> <span class="mut">640×360 display, 480×270 upload · boxes locked to the picture</span></div>
       </div>
     </div>
     <div class="callout" style="margin-top:20px">
