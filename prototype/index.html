@@ -267,7 +267,7 @@ function log(m) {
   const d = document.createElement('div');
   d.className = KEY_LOG.test(m) ? 'logline key' : 'logline minor';
   d.innerHTML = `<b>${clock()}</b> · ${m}`;
-  const box = $('log'); box.insertBefore(d, box.firstChild);
+  const box = $('log'); if (!box) return; box.insertBefore(d, box.firstChild);
 }
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -364,6 +364,14 @@ const DET_W = 480, DET_H = 270;
 const capCanvas = document.createElement('canvas');
 capCanvas.width = DET_W; capCanvas.height = DET_H;
 const capCtx = capCanvas.getContext('2d');
+const rt = new THREE.WebGLRenderTarget(CAP_W, CAP_H, { depthBuffer: true });
+rt.texture.colorSpace = THREE.SRGBColorSpace;
+const capBuf = new Uint8Array(CAP_W * CAP_H * 4);
+const frameCanvas = document.createElement('canvas');
+frameCanvas.width = CAP_W; frameCanvas.height = CAP_H;
+const frameCtx = frameCanvas.getContext('2d');
+const frameImg = frameCtx.createImageData(CAP_W, CAP_H);
+let pipImg = null;
 let cam2Renderer = null, cam2Cam = null, cam2Det = 0, cam2Busy = false, cam2T = 0, cam2Streak = 0;
 if (CAM2) {
   cam2Renderer = new THREE.WebGLRenderer({ antialias: false });
@@ -404,16 +412,21 @@ function displayCCTV(w, h) {
   cctvCam.aspect = old; cctvCam.updateProjectionMatrix();
 }
 function renderCCTV() {
-  const pr = renderer.getPixelRatio();
   const t0 = performance.now();
-  renderer.setScissorTest(true);
-  renderer.setViewport(0, 0, CAP_W, CAP_H);
-  renderer.setScissor(0, 0, CAP_W, CAP_H);
-  displayCCTV(CAP_W, CAP_H);
-  const c = renderer.domElement;
-  capCtx.drawImage(c, 0, c.height - CAP_H * pr, CAP_W * pr, CAP_H * pr, 0, 0, DET_W, DET_H);
-  renderer.setScissorTest(false);
-  renderer.setViewport(0, 0, innerWidth, innerHeight);
+  const old = cctvCam.aspect; cctvCam.aspect = CAP_W / CAP_H; cctvCam.updateProjectionMatrix();
+  LABELS.forEach(l => l.visible = false);
+  renderer.setRenderTarget(rt);
+  renderer.render(scene, cctvCam);
+  renderer.setRenderTarget(null);
+  renderer.readRenderTargetPixels(rt, 0, 0, CAP_W, CAP_H, capBuf);
+  LABELS.forEach(l => l.visible = true);
+  cctvCam.aspect = old; cctvCam.updateProjectionMatrix();
+  for (let y = 0; y < CAP_H; y++) {
+    const src = (CAP_H - 1 - y) * CAP_W * 4, dst = y * CAP_W * 4;
+    frameImg.data.set(capBuf.subarray(src, src + CAP_W * 4), dst);
+  }
+  frameCtx.putImageData(frameImg, 0, 0);
+  capCtx.drawImage(frameCanvas, 0, 0, DET_W, DET_H);
   perfCap = performance.now() - t0;
 }
 
@@ -640,9 +653,21 @@ function auditPedExit(p) {
 function drawYolo(j) {
   const cw = yoloCanvas.clientWidth, ch = yoloCanvas.clientHeight;
   const pr = Math.min(devicePixelRatio || 1, 2);
-  yoloCanvas.width = Math.round(cw * pr); yoloCanvas.height = Math.round(ch * pr);
+  const W = Math.round(cw * pr), H = Math.round(ch * pr);
+  if (yoloCanvas.width !== W || yoloCanvas.height !== H) { yoloCanvas.width = W; yoloCanvas.height = H; }
+  yoloCtx.setTransform(1, 0, 0, 1, 0, 0);
+  if (!pipImg || pipImg.width !== W || pipImg.height !== H) pipImg = yoloCtx.createImageData(W, H);
+  for (let y = 0; y < H; y++) {
+    const sy = CAP_H - 1 - Math.min(CAP_H - 1, (y * CAP_H / H) | 0);
+    const srow = sy * CAP_W * 4, drow = y * W * 4;
+    for (let x = 0; x < W; x++) {
+      const sx = (x * CAP_W / W) | 0, s = srow + sx * 4, d = drow + x * 4;
+      pipImg.data[d] = capBuf[s]; pipImg.data[d + 1] = capBuf[s + 1];
+      pipImg.data[d + 2] = capBuf[s + 2]; pipImg.data[d + 3] = 255;
+    }
+  }
+  yoloCtx.putImageData(pipImg, 0, 0);
   yoloCtx.setTransform(pr, 0, 0, pr, 0, 0);
-  yoloCtx.clearRect(0, 0, cw, ch);
   const sx = cw / DET_W, sy = ch / DET_H;
   yoloCtx.lineWidth = 2; yoloCtx.font = 'bold 12px ui-monospace,monospace';
   for (const d of j.detections) {
