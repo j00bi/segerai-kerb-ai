@@ -1506,6 +1506,20 @@ function deadlineBarHtml(inc) {
     </div></div>`;
 }
 let hudT = 0;
+function stageEvidence(st) {
+  const e = st || window.KERB_TRACK_STATE || { mouth: [], mouthDwellMax: 0, busInLaneStopped: false, queue_m: 0, kerb: [] };
+  const n = (e.mouth || []).length;
+  return { n, dwell: Math.round(e.mouthDwellMax || 0), busInLane: !!e.busInLaneStopped, queue: (e.queue_m || 0) > 0, kerb: (e.kerb || []).length > 0 };
+}
+function stageText(e) {
+  const cause = e.n > 0
+    ? `bay mouth held by ${e.n} tracked vehicle(s), longest ${e.dwell} s`
+    : e.busInLane ? 'mouth clear — bus stopped in lane, cause not observable' : 'no obstruction tracked';
+  const rec = e.n > 0
+    ? `dispatch warden · clear kerb${e.queue ? ' · redirect pick-ups → Gate B' : ''}`
+    : e.busInLane ? 'warden check · no redirect' : 'monitor';
+  return { cause, rec };
+}
 function hud(s) {
   $('clk').textContent = clock();
   $('trn').textContent = `${((nextArr - t) * TS) | 0} s`;
@@ -1521,16 +1535,25 @@ function hud(s) {
   $('ms').textContent = s.score != null ? s.score.toFixed(2) + (s.score >= VERIFIER.theta ? ' ≥ θ' : '') : '-';
   $('bs').textContent = s.busBlk ? 'stopped in traffic lane' : (!TRACK_MODE && eb.some(v => v.phase === 'bayStop')) ? 'in bay ✓' : '-';
   const bst = s.busState;
-  $('doors').textContent = bst ? `${bst.doorState} · ${bst.position} · ${bst.source}` : '-';
-  $('risk').textContent = STAGE ? 'unknown (no pedestrian class)'
-    : s.risk ? `${s.risk.exposure} pax · ${s.risk.conflict ? 'CONFLICT' : 'no conflict'}` : '-';
-  $('vis').textContent = STAGE ? (s.risk && s.risk.visibility === 'limited' ? 'limited — no pedestrian class' : 'unknown (no pedestrian class)')
-    : s.risk ? `${s.risk.visibility}${s.risk.resolvedBy ? ' · resolved by ' + s.risk.resolvedBy : ''}` : '-';
-  $('bcause').textContent = s.decision ? `${s.decision.cause} · gap ${s.decision.free_gap_m} m` : '-';
-  $('rec').textContent = s.decision
-    ? (s.decision.cause === 'mouth_blocked' ? 'redirect pick-ups → Gate B' : 'warden check · no redirect')
-    : '-';
-  $('pr').textContent = STAGE ? 'unknown (no pedestrian class)' : s.onRoad;
+  if (STAGE) {
+    const e = stageEvidence(s.trk), tx = stageText(e);
+    $('doors').textContent = e.n > 0 ? `bay: held by ${e.n} tracked · doors: not observable from CAM 1` : 'bay: clear · doors: not observable from CAM 1';
+    $('risk').textContent = 'Pedestrians: not measured — 2-class detector (car, bus)';
+    $('vis').textContent = s.risk && s.risk.visibility === 'limited' ? 'limited' : 'clear';
+    $('bcause').textContent = tx.cause;
+    $('rec').textContent = tx.rec;
+    $('pr').parentElement.style.display = 'none';
+  } else {
+    $('doors').textContent = bst ? `${bst.doorState} · ${bst.position} · ${bst.source}` : '-';
+    $('risk').textContent = s.risk ? `${s.risk.exposure} pax · ${s.risk.conflict ? 'CONFLICT' : 'no conflict'}` : '-';
+    $('vis').textContent = s.risk ? `${s.risk.visibility}${s.risk.resolvedBy ? ' · resolved by ' + s.risk.resolvedBy : ''}` : '-';
+    $('bcause').textContent = s.decision ? `${s.decision.cause} · gap ${s.decision.free_gap_m} m` : '-';
+    $('rec').textContent = s.decision
+      ? (s.decision.cause === 'mouth_blocked' ? 'redirect pick-ups → Gate B' : 'warden check · no redirect')
+      : '-';
+    $('pr').parentElement.style.display = 'flex';
+    $('pr').textContent = s.onRoad;
+  }
   $('sg').textContent = signOn() ? 'ON (human-confirmed)' : inc ? 'HELD (awaiting confirm)' : 'OFF';
   const devId = inc ? `#${inc.id} · ${inc.kind === 'breakdown' ? 'bus breakdown' : 'kerb obstruction'}` : null;
   $('devWarden').textContent = inc ? `${devId} — respond Gate A` : 'standby';
@@ -1575,14 +1598,15 @@ function hud(s) {
     ${AUTO && inc && !inc.confirmed ? '<div><b>Gate:</b> human confirm required</div>' : ''}
     ${inc.kind === 'bus_due' ? '<div><b>Trigger:</b> bus due in ≤ 40 s while the bay mouth is held</div>' : ''}
     ${s.decision ? `<div><b>Bus decision:</b> ${s.decision.cause} · free gap ${s.decision.free_gap_m} m · approach ${s.decision.bus_speed} m/s · decided ${s.decision.sim_s | 0} s</div>` : ''}
-    ${s.risk ? (STAGE
-      ? `<div><b>Risk:</b> pedestrians unknown (no pedestrian class) · visibility ${s.risk.visibility === 'limited' ? 'limited — no pedestrian class' : 'unknown (no pedestrian class)'}</div>`
-      : `<div><b>Risk:</b> exposure ${s.risk.exposure} · conflict ${s.risk.conflict ? 'yes' : 'no'} · visibility ${s.risk.visibility}${s.risk.resolvedBy ? ' · <b>resolved by CAM 2</b> (vehicle re-acquired; no pedestrian class)' : ''}</div>`) : ''}
-    ${s.busState ? `<div><b>Doors:</b> ${s.busState.doorState} (${s.busState.position}) · <span class="muted">${s.busState.source}</span></div>` : ''}
-    <div><b>Recommended:</b> ${STAGE ? 'unavailable — no camera-derived cause' : (s.decision && s.decision.cause === 'mouth_blocked' ? 'redirect pick-ups to Gate B (mouth occupied)' : 'warden check · no redirect (mouth not the blocker)')}</div>
+    ${s.risk && !STAGE
+      ? `<div><b>Risk:</b> exposure ${s.risk.exposure} · conflict ${s.risk.conflict ? 'yes' : 'no'} · visibility ${s.risk.visibility}${s.risk.resolvedBy ? ' · <b>resolved by CAM 2</b> (vehicle re-acquired; no pedestrian class)' : ''}</div>` : ''}
+    ${STAGE
+      ? `<div><b>Doors:</b> ${stageEvidence(s.trk).n > 0 ? `bay held by ${stageEvidence(s.trk).n} tracked` : 'bay clear'} · doors not observable from CAM 1</div>`
+      : (s.busState ? `<div><b>Doors:</b> ${s.busState.doorState} (${s.busState.position}) · <span class="muted">${s.busState.source}</span></div>` : '')}
+    <div><b>Recommended:</b> ${STAGE ? stageText(stageEvidence(s.trk)).rec : (s.decision && s.decision.cause === 'mouth_blocked' ? 'redirect pick-ups to Gate B (mouth occupied)' : 'warden check · no redirect (mouth not the blocker)')}</div>
     <button id="bRep" class="b-gray" style="margin-top:8px" onclick="window.exportReport()">Export report</button>
-    <div><b>Cause:</b> ${s.longW.length} ${s.source === 'track' ? 'tracked vehicle(s)' : 'car(s)'} waiting ≥ ${LONG_S | 0} s in the no-waiting zone (longest ${longest | 0} s)</div>
-    <div><b>Safety impact:</b> ${s.busBlk ? 'bus stopped in the traffic lane · ' : ''}${s.onRoad} passenger(s) on the carriageway${s.longW.length >= 3 ? ' · kerb lane lost' : ''}</div>
+    <div><b>Cause:</b> ${STAGE ? stageText(stageEvidence(s.trk)).cause : `${s.longW.length} ${s.source === 'track' ? 'tracked vehicle(s)' : 'car(s)'} waiting ≥ ${LONG_S | 0} s in the no-waiting zone (longest ${longest | 0} s)`}</div>
+    ${STAGE ? '' : `<div><b>Safety impact:</b> ${s.busBlk ? 'bus stopped in the traffic lane · ' : ''}${s.onRoad} passenger(s) on the carriageway${s.longW.length >= 3 ? ' · kerb lane lost' : ''}</div>`}
     <div><b>Evidence:</b> live telemetry · snapshot · ${ev}</div>
     ${deadlineBarHtml(inc)}
     <div><b>Input age:</b> CAM 1 ${(net === '5G' ? .2 + fxRand() * .2 : .4 + fxRand() * .5).toFixed(1)} s · CAM 2 ${(net === '5G' ? .2 + fxRand() * .2 : .4 + fxRand() * .5).toFixed(1)} s <span class="muted">(modelled)</span>${stale}</div>

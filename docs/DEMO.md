@@ -59,7 +59,11 @@ index.html?bench=1&mode=A&seed=7&dur=300
 **Left HUD** — sim clock (×6), next train, bus-due ETA when enabled, cars in the no-waiting
 zone, long waiters (≥ 120 s), model score, YOLO detections on CAM 1, bus/doors state,
 exposure/conflict, visibility, bus-stop cause, recommended action, advisory sign.
-In `?stage=1`, pedestrian fields read `unknown (no pedestrian class)`.
+In `?stage=1`, these fields split by what CAM 1 can actually observe:
+- Camera-derived: tracked vehicles in the bay mouth, their longest dwell, whether the kerb zone is occupied, whether a tracked bus is stopped in the lane, and visibility (`limited`/`clear`).
+- Not observable: door state — this camera cannot resolve doors at this distance and resolution.
+- Not measurable: pedestrian exposure, conflict and people on the carriageway — the detector has two classes (car, bus), so the HUD prints one line, `Pedestrians: not measured — 2-class detector (car, bus)`.
+- Stage never reads the simulator's decision or cause; bus-stop cause and the recommended action are rules over `TRACKS` + `ZQ` only.
 
 **Incident card** — id, source, cause, evidence, decision-deadline bar, timeline, and the
 human gate (`INCIDENT · awaiting warden` until confirmed). The sign is held until a human
