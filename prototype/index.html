@@ -64,8 +64,6 @@
   .embed #hint,.embed #legend{display:none}
   .dev{border-top:1px solid #334155;padding:5px 0;font-size:11.5px}
   .dev:first-of-type{border-top:0}
-  @keyframes redflash{0%,100%{background:#a855f7}50%{background:#ef4444}}
-  .flash{animation:redflash .25s 3}
   #autoBar{position:absolute;top:8px;left:50%;transform:translateX(-50%);z-index:9;display:flex;flex-direction:column;align-items:center;gap:5px;pointer-events:none}
   #autoBanner{background:#7c3aed;color:#fff;font:700 12px system-ui;padding:5px 12px;border-radius:6px;letter-spacing:.04em}
   #autoSteps{display:flex;gap:4px}
@@ -959,6 +957,7 @@ function stepPeds(dt) {
 }
 function arrive(p) {
   if (p.board) METRICS.board_count++;
+  if (p.kind === 'pax' && p.car && p.car.gateB && p.spawnT != null) if (p.car.gateBSlot != null) log(`passenger walked ${Math.round((t - p.spawnT) * TS)} s to Gate B slot ${p.car.gateBSlot}`);
   if (p.kind === 'pax' && p.car && p.car.state === 'parked') { p.car.boarded = true; p.car.leaveAt = p.car.parkedT + 1.0; }
 }
 
@@ -976,7 +975,7 @@ function gateBFree() { return Math.max(0, 4 - gateBOccupied() - gateBInbound());
 const GATEB_DOOR_X = 22;
 function spawnGateBPax(v) {
   if (peds.some(p => p.kind === 'pax' && p.car === v)) return;
-  addPed({ kind: 'pax', x: DOOR_A.x + rand(-1, 1), z: DOOR_A.z, tx: GATEB_DOOR_X, tz: 5.0, car: v, speed: rand(2.2, 2.6) });
+  addPed({ kind: 'pax', x: GATEB_DOOR_X + rand(-.8, .8), z: DOOR_A.z, tx: GATEB_DOOR_X, tz: 5.0, car: v, speed: rand(1.6, 1.9), spawnT: t });
 }
 function gateBAssign(v) {
   v.gateBWaitT = 0; v.gateBSlot = null; v.gateBQueued = false; v.gateBHeld = true; v.gateBHeldT = 0;
@@ -1006,8 +1005,13 @@ function gateBTick(dt) {
   for (const v of cars) {
     if (v.gateBSlot == null) { v.gateBHeldT = (v.gateBHeldT || 0) + dt * TS; }
     else if (v.state === 'parked') {
+      if (v.gateBSlotLimit == null) {
+        const pax = peds.find(p => p.kind === 'pax' && p.car === v);
+        const eta = pax ? Math.max(0, (GATEB_DOOR_X - pax.x) / (pax.speed || 2.4)) : 20;
+        v.gateBSlotLimit = Math.max(60, eta + 20);
+      }
       v.gateBSlotT = (v.gateBSlotT || 0) + dt * TS;
-      if (v.gateBSlotT >= 60) { log(`Gate B slot released after ${Math.round(v.gateBSlotT)} s (passenger no-show)`); leave(v); }
+      if (v.gateBSlotT >= v.gateBSlotLimit) { log(`Gate B slot released after ${Math.round(v.gateBSlotT)} s (passenger no-show)`); leave(v); }
     }
     if (v.gateBWaitT >= 180) { log(`Gate B total wait ${Math.round(v.gateBWaitT)} s — released (slot)`); METRICS.gateB_released_total_wait++; leave(v); }
   }
@@ -1018,7 +1022,17 @@ function gateBTick(dt) {
   const maxDwell = cars.reduce((m, v) => Math.max(m, v.gateBWaitT || 0), 0);
   const maxSlot = cars.reduce((m, v) => Math.max(m, v.gateBSlotT || 0), 0);
   const heldMax = cars.reduce((m, v) => Math.max(m, v.gateBHeldT || 0), 0);
-  const zebra = cars.some(v => v.v < .3 && (v.x + v.len / 2) > ZEBRA - 1.3 && (v.x - v.len / 2) < ZEBRA + 1.3);
+  const inBand = cars.filter(v => (v.x + v.len / 2) > ZEBRA - 1.3 && (v.x - v.len / 2) < ZEBRA + 1.3);
+  for (const v of inBand) if (v.gateB && v.v < .5) {
+    v.stopX = v.gateBSlot != null ? GATEB_SLOTS[v.gateBSlot] : 22;
+    v.state = 'driving'; if (v.v < .6) v.v = .6;
+  }
+  const zebra = inBand.some(v => v.v < .5);
+  for (const v of inBand) {
+    if (!v._zebraSeen) { v._zebraSeen = true; if (v.v >= .5) METRICS.zebra_drive_through++; }
+    if (v.v >= .5) METRICS.zebra_drive_through_s = +(METRICS.zebra_drive_through_s + dt * TS).toFixed(1);
+  }
+  for (const v of cars) if (!inBand.includes(v)) v._zebraSeen = false;
   if (zebra && !window._zebraAssert) { window._zebraAssert = true; log('ASSERTION zebra encroachment'); }
   gateBStats = { occ, queue: q, queue_m: 0, max_dwell: maxDwell, max_slot: maxSlot, held: heldMax, zebra: zebra ? 1 : 0, zebra_s: gateBStats.zebra_s + (zebra ? dt * TS : 0) };
   METRICS.gateB_occ = occ; METRICS.gateB_queue = q; METRICS.gateB_queue_m = 0;
@@ -1482,7 +1496,7 @@ const METRICS = {
   alight_count: 0, alight_exposure_person_s: 0, board_count: 0, board_exposure_person_s: 0,
   hold_requests: 0, hold_too_late: 0,
   gateB_queue_max: 0, gateB_occ: 0, gateB_queue: 0, gateB_queue_m: 0, gateB_max_dwell_s: 0, gateB_slot_dwell_max_s: 0, zebra_blocked: 0, zebra_blocked_s: 0,
-  gateB_boarded: 0, gateB_no_show: 0, gateB_released_total_wait: 0, through_mean_mps: 0, through_mean_adj_mps: 0, gateA_approach_cars: 0, gateA_approach_m: 0, gateA_watch_fires: 0,
+  gateB_boarded: 0, gateB_no_show: 0, gateB_released_total_wait: 0, through_mean_mps: 0, through_mean_adj_mps: 0, through_mean_filtered_mps: 0, zebra_drive_through: 0, zebra_drive_through_s: 0, gateA_approach_cars: 0, gateA_approach_m: 0, gateA_watch_fires: 0,
   evidence_before_deadline_5g: null, evidence_margin_5g: null,
   evidence_before_deadline_4g: null, evidence_margin_4g: null,
   cause_counts: { mouth_blocked: 0, no_gap: 0, unknown: 0 },
@@ -1503,7 +1517,7 @@ function resetMetrics() {
     warning_lead_time_s: null, pax_person_seconds_in_lane: 0, unloading_prevented: false,
     alight_count: 0, alight_exposure_person_s: 0, board_count: 0, board_exposure_person_s: 0, board_count: 0, board_exposure_person_s: 0,
     hold_requests: 0, hold_too_late: 0, gateB_queue_max: 0, gateB_occ: 0, gateB_queue: 0, gateB_queue_m: 0, gateB_max_dwell_s: 0, gateB_slot_dwell_max_s: 0, zebra_blocked: 0, zebra_blocked_s: 0,
-  gateB_boarded: 0, gateB_no_show: 0, gateB_released_total_wait: 0, through_mean_mps: 0, through_mean_adj_mps: 0, gateA_approach_cars: 0, gateA_approach_m: 0, gateA_watch_fires: 0,
+  gateB_boarded: 0, gateB_no_show: 0, gateB_released_total_wait: 0, through_mean_mps: 0, through_mean_adj_mps: 0, through_mean_filtered_mps: 0, zebra_drive_through: 0, zebra_drive_through_s: 0, gateA_approach_cars: 0, gateA_approach_m: 0, gateA_watch_fires: 0,
     evidence_before_deadline_5g: null, evidence_margin_5g: null,
     evidence_before_deadline_4g: null, evidence_margin_4g: null,
     cause_counts: { mouth_blocked: 0, no_gap: 0, unknown: 0 },
@@ -1516,11 +1530,12 @@ let thruWin = [];
 function metricsTick(dt, s) {
   const thru = eb.filter(v => v.lane === 1 && v.intent === 'through');
   thruWin.push({ t, sum: thru.reduce((a, v) => a + v.v, 0), n: thru.length, bus: !!s.busBlk });
-  thruWin = thruWin.filter(x => t - x.t <= 10);
+  thruWin = thruWin.filter(x => t - x.t <= 20);
   const tn = thruWin.reduce((a, x) => a + x.n, 0);
   METRICS.through_mean_mps = tn ? +(thruWin.reduce((a, x) => a + x.sum, 0) / tn).toFixed(2) : 0;
   const adjWin = thruWin.filter(x => !x.bus);
   const an = adjWin.reduce((a, x) => a + x.n, 0);
+  METRICS.through_mean_filtered_mps = an ? +(adjWin.reduce((a, x) => a + x.sum, 0) / an).toFixed(2) : 0;
   METRICS.through_mean_adj_mps = an ? +(adjWin.reduce((a, x) => a + x.sum, 0) / an).toFixed(2) : 0;
   METRICS.sim_s = +(t * TS).toFixed(1);
   if (s.kerbLost) {
@@ -1789,7 +1804,8 @@ $('bRed').onclick = () => {
   const free = gateBFree();
   if (free <= 0) {
     log(`Gate B full — redirect held${STAGE ? ' (simulated)' : ''}`);
-    $('bRed').classList.remove('flash'); void $('bRed').offsetWidth; $('bRed').classList.add('flash');
+    const btn = $('bRed'); btn.disabled = true; btn.style.pointerEvents = 'none'; btn.style.opacity = '.55';
+    setTimeout(() => { btn.disabled = false; btn.style.pointerEvents = ''; btn.style.opacity = ''; }, 1200);
     return;
   }
   const targets = waiting.slice(0, free);
@@ -2498,6 +2514,35 @@ function mainLoop(now) {
   if (PERF) { perfT += dt; if (perfT > .5) { perfT = 0; updatePerf(); } }
 }
 loadPersistHistory();
+if (!STAGE) window.KERB_TEST = {
+  injectPickups(n) {
+    let injected = 0;
+    for (let i = 0; i < n; i++) {
+      const x = -16 - i * 5;
+      let v = addVeh(eb, { type: 'car', lane: 0, intent: 'pickup', stopX: -10, zone0: ZONE0, waitFor: arrivalCount + 2, injected: true });
+      if (!v) v = addVeh(eb, { type: 'car', lane: 1, intent: 'pickup', stopX: -10, zone0: ZONE0, waitFor: arrivalCount + 2, injected: true });
+      if (!v) break;
+      v.x = x; v.state = 'parked'; v.stopX = x; v.v = 0.8; v.parkedT = 0;
+      injected++;
+    }
+    const cars = eb.filter(v => v.x < ZONE0 && v.x > X0 && v.v < 1.5).sort((a, b) => b.x - a.x);
+    let k = 0, prev = ZONE0;
+    for (const v of cars) { if (prev - v.x > 10) break; k++; prev = v.x; }
+    return { injected, gateA_approach_cars: k };
+  },
+  prefillGateB(k) {
+    let placed = 0;
+    for (let i = 0; i < k && i < 4; i++) {
+      let v = addVeh(eb, { type: 'car', lane: 0, intent: 'pickup', stopX: GATEB_SLOTS[i], gateB: true, zone0: 21.5, waitFor: arrivalCount });
+      if (!v) v = eb.find(o => o.intent === 'pickup' && !o.gateB);
+      if (!v) break;
+      v.gateB = true; v.gateBSlot = i; v.gateBSlotLimit = 60; v.stopX = GATEB_SLOTS[i];
+      v.x = GATEB_SLOTS[i]; v.v = 0; v.state = 'parked'; v.parkedT = 0;
+      spawnGateBPax(v); placed++;
+    }
+    return { gateB_occ: gateBOccupied() };
+  }
+};
 if (!PROBE) { captureFrame(); drawYolo(null); }
 if (params.get('probe') !== null) probeMain();
 else if (params.get('split') !== null) splitRecorded();
