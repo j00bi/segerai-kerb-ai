@@ -55,7 +55,7 @@
   body.hud-collapsed #hud{width:auto;max-width:360px}
   body.hud-collapsed #hud > *:not(h3){display:none!important}
   .minor{display:none} body.full-log .minor{display:block}
-  #legend{position:absolute;left:10px;bottom:6px;font-size:11.5px;color:#94a3b8;background:#0f172acc;padding:4px 9px;border-radius:6px;z-index:6}
+  #legend{position:absolute;left:10px;bottom:6px;font-size:11.5px;color:#94a3b8;background:#0f172acc;padding:4px 9px;border-radius:6px;z-index:6;pointer-events:none}
   #simPanel{border:1px dashed #f59e0b}
   body.split #hud,body.split #side,body.split #hint,body.split #legend,body.split #shiftBox,body.split canvas{display:none!important}
   #splitWrap{position:fixed;left:0;right:0;top:30px;bottom:0;display:flex;gap:6px;padding:6px;background:#020617;z-index:9}
@@ -969,6 +969,7 @@ let gateBStats = { occ: 0, queue: 0, queue_m: 0, max_dwell: 0, zebra: 0, zebra_s
 let congLevel = 0, congUp = 0, congDown = 0;
 function gateBOccupied() { return eb.filter(o => o.gateB && o.gateBSlot != null && o.state !== 'leaving').length; }
 function gateBAssign(v) {
+  v.gateBWaitT = 0;
   const used = new Set(eb.filter(o => o !== v && o.gateB && o.gateBSlot != null && o.state !== 'leaving').map(o => o.gateBSlot));
   let slot = -1;
   for (let i = 0; i < 4; i++) if (!used.has(i)) { slot = i; break; }
@@ -978,7 +979,13 @@ function gateBAssign(v) {
     const q = eb.filter(o => o !== v && o.gateB && o.gateBQueued).length;
     v.stopX = GATEB_QUEUE0 - q * GATEB_STEP;
   }
-  v.state = 'go'; v.moveAlong = true;
+  retargetPax(v);
+  v.state = 'driving'; v.moveAlong = false;
+}
+function retargetPax(v) {
+  const pax = peds.find(p => p.kind === 'pax' && p.car === v);
+  if (pax) { pax.tx = v.stopX + rand(-.6, .6); pax.tz = 5.0; }
+  else { v.paxAt = null; v.paxSpawned = false; v.boarded = false; }
 }
 function gateBPromote() {
   for (let i = 0; i < 4; i++) {
@@ -989,10 +996,21 @@ function gateBPromote() {
 }
 function gateBTick(dt) {
   gateBPromote();
-  const cars = eb.filter(v => v.gateB && v.state !== 'leaving');
+  let cars = eb.filter(v => v.gateB && v.state !== 'leaving');
+  for (const v of cars) v.gateBWaitT = (v.gateBWaitT || 0) + dt * TS;
+  for (const v of cars) {
+    if (v.gateBSlot == null || v.state !== 'parked') continue;
+    v.gateBSlotT = (v.gateBSlotT || 0) + dt * TS;
+    if (v.gateBSlotT >= 60) {
+      log(`Gate B slot released after ${Math.round(v.gateBSlotT)} s (passenger no-show)`);
+      leave(v);
+    }
+  }
+  gateBPromote();
+  cars = eb.filter(v => v.gateB && v.state !== 'leaving');
   const occ = cars.filter(v => v.gateBSlot != null).length;
   const q = cars.filter(v => v.gateBQueued).length;
-  const maxDwell = cars.reduce((m, v) => Math.max(m, (v.state === 'parked' ? v.parkedT : 0) * TS), 0);
+  const maxDwell = cars.reduce((m, v) => Math.max(m, v.gateBWaitT || 0), 0);
   const zebra = cars.some(v => (v.x + v.len / 2) > ZEBRA - 1.3 && (v.x - v.len / 2) < ZEBRA + 1.3);
   gateBStats = { occ, queue: q, queue_m: +(q * GATEB_STEP).toFixed(1), max_dwell: maxDwell, zebra: zebra ? 1 : 0, zebra_s: gateBStats.zebra_s + (zebra ? dt * TS : 0) };
   METRICS.gateB_occ = occ; METRICS.gateB_queue = q; METRICS.gateB_queue_m = gateBStats.queue_m;
@@ -1048,7 +1066,7 @@ function demand(dt) {
 }
 
 /* ============ driver behaviour ============ */
-function leave(v) { v.state = 'leaving'; v.stopX = null; if (v.gateB) { v.gateBSlot = null; v.gateBQueued = false; } }
+function leave(v) { v.state = 'leaving'; v.stopX = null; if (v.gateB) { v.gateBSlot = null; v.gateBQueued = false; v.gateBWaitT = 0; } }
 function kerbLogic(v, L, gap, dt) {
   if (v.state === 'driving' && v.stopX != null) {
     if (L && L.state === 'parked' && gap < 6 && (L.x - v.x) * v.dir > 0 && L.x < v.stopX + 3) {
