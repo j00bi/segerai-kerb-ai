@@ -998,6 +998,7 @@ function gateBPromote() {
   }
 }
 function gateBTick(dt) {
+  if (injectQ > 0) pumpInject();
   let cars = eb.filter(v => v.gateB && v.state !== 'leaving');
   for (const v of cars) v.gateBWaitT = (v.gateBWaitT || 0) + dt * TS;
   for (const v of cars) if (!v.boarded && (v.gateBSlot == null || v.state === 'parked')) spawnGateBPax(v);
@@ -1413,7 +1414,7 @@ function engine(dt) {
   if (inc) {
     if (inc.kind === 'breakdown') state = 'INCIDENT · bus breakdown';
     else if (inc.kind === 'bus_due') state = 'INCIDENT · bus due';
-    else state = !inc.confirmed ? 'INCIDENT · awaiting warden'
+    else state = !inc.confirmed ? (congLevel === 2 ? 'INCIDENT · Gate A approach queue' : 'INCIDENT · kerb')
       : ((busBlk && busState && busState.doorState === 'open') || onRoad > 0) ? 'CRITICAL' : 'INCIDENT · confirmed';
   }
   if (!inc && t < recoveredUntil) state = 'RECOVERED';
@@ -1438,7 +1439,7 @@ function engine(dt) {
   if (!inc && !STAGE && appActive && congLevel < 2) state = 'WATCH · Gate A approach queue';
   if (!inc && congLevel === 2) state = 'INCIDENT · Gate A approach queue';
   else if (!inc && congLevel === 1 && (state === 'NORMAL' || state === 'NORMAL · drop-offs')) state = gateBStats.held >= 20 ? 'WATCH · zebra stop-line hold' : gateBStats.occ >= 3 ? 'WATCH · Gate B cap' : 'WATCH · Gate A approach queue';
-  const col = { 'NORMAL': '#16a34a', 'NORMAL · drop-offs': '#16a34a', 'WATCH · kerb lane lost': '#ca8a04', 'WATCH · bus in lane (short stops)': '#a16207', 'WATCH · visibility limited': '#b45309', 'WATCH · early warning': '#b45309', 'WATCH · bus due': '#ca8a04', 'RECOVERED': '#16a34a', 'INCIDENT · awaiting warden': '#dc2626', 'INCIDENT · confirmed': '#dc2626', 'INCIDENT · bus breakdown': '#dc2626', 'INCIDENT · bus due': '#dc2626', 'CRITICAL': '#dc2626', 'WATCH · Gate B congestion': '#ca8a04', 'INCIDENT · Gate B congestion': '#dc2626', 'WATCH · Gate A approach queue': '#ca8a04' };
+  const col = { 'NORMAL': '#16a34a', 'NORMAL · drop-offs': '#16a34a', 'WATCH · kerb lane lost': '#ca8a04', 'WATCH · bus in lane (short stops)': '#a16207', 'WATCH · visibility limited': '#b45309', 'WATCH · early warning': '#b45309', 'WATCH · bus due': '#ca8a04', 'RECOVERED': '#16a34a', 'INCIDENT · kerb': '#dc2626', 'INCIDENT · Gate A approach queue': '#dc2626', 'INCIDENT · confirmed': '#dc2626', 'INCIDENT · bus breakdown': '#dc2626', 'INCIDENT · bus due': '#dc2626', 'CRITICAL': '#dc2626', 'WATCH · Gate B congestion': '#ca8a04', 'INCIDENT · Gate B congestion': '#dc2626', 'WATCH · Gate A approach queue': '#ca8a04' };
   $('status').textContent = state; $('status').style.background = col[state];
 
   const blink = (Math.sin(t * 8) + 1) / 2;
@@ -2514,21 +2515,24 @@ function mainLoop(now) {
   if (PERF) { perfT += dt; if (perfT > .5) { perfT = 0; updatePerf(); } }
 }
 loadPersistHistory();
+let injectQ = 0;
+function pumpInject() {
+  while (injectQ > 0) {
+    const i = 10 - injectQ;
+    let v = addVeh(eb, { type: 'car', lane: 0, intent: 'pickup', stopX: -10, zone0: ZONE0, waitFor: arrivalCount + 2, injected: true });
+    if (!v) v = addVeh(eb, { type: 'car', lane: 1, intent: 'pickup', stopX: -10, zone0: ZONE0, waitFor: arrivalCount + 2, injected: true });
+    if (!v) break;
+    v.x = -16 - i * 4; v.state = 'parked'; v.stopX = v.x; v.v = 0.8; v.parkedT = 0;
+    injectQ--;
+  }
+}
 if (!STAGE) window.KERB_TEST = {
   injectPickups(n) {
-    let injected = 0;
-    for (let i = 0; i < n; i++) {
-      const x = -16 - i * 5;
-      let v = addVeh(eb, { type: 'car', lane: 0, intent: 'pickup', stopX: -10, zone0: ZONE0, waitFor: arrivalCount + 2, injected: true });
-      if (!v) v = addVeh(eb, { type: 'car', lane: 1, intent: 'pickup', stopX: -10, zone0: ZONE0, waitFor: arrivalCount + 2, injected: true });
-      if (!v) break;
-      v.x = x; v.state = 'parked'; v.stopX = x; v.v = 0.8; v.parkedT = 0;
-      injected++;
-    }
+    injectQ += n; pumpInject();
     const cars = eb.filter(v => v.x < ZONE0 && v.x > X0 && v.v < 1.5).sort((a, b) => b.x - a.x);
     let k = 0, prev = ZONE0;
     for (const v of cars) { if (prev - v.x > 10) break; k++; prev = v.x; }
-    return { injected, gateA_approach_cars: k };
+    return { injected: n - injectQ, queued: injectQ, gateA_approach_cars: k };
   },
   prefillGateB(k) {
     let placed = 0;
@@ -2540,7 +2544,7 @@ if (!STAGE) window.KERB_TEST = {
       v.x = GATEB_SLOTS[i]; v.v = 0; v.state = 'parked'; v.parkedT = 0;
       spawnGateBPax(v); placed++;
     }
-    return { gateB_occ: gateBOccupied() };
+    return { gateB_occ: gateBOccupied(), free: gateBFree() };
   }
 };
 if (!PROBE) { captureFrame(); drawYolo(null); }
