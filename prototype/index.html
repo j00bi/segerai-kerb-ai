@@ -104,6 +104,7 @@
   <div class="row"><span>Exposure · conflict</span><span id="risk">-</span></div>
   <div class="row"><span>Visibility</span><span id="vis">-</span></div>
   <div class="row"><span>Bus stop cause</span><span id="bcause">-</span></div>
+  <div class="row" id="gateARow" style="display:none"><span>Gate A approach</span><span id="gateA">-</span></div>
   <div class="row"><span>Recommended</span><span id="rec">-</span></div>
   <div class="row" id="redRow" style="display:none"><span>Redirect</span><span id="redState">-</span></div>
   <div class="row"><span>Passengers on carriageway</span><span id="pr">0</span></div>
@@ -117,6 +118,7 @@
     <button id="bFA" class="b-gray" disabled>Warden: false alarm</button>
     <button id="bDisp" class="b-green">Dispatch warden</button>
     <button id="bRed" class="b-pur">Redirect pick-ups → Gate B</button>
+    <button id="bStopRed" class="b-gray" disabled>Stop redirect</button>
     <button id="bDec" class="b-amb">Decoy: drop-off rush</button>
     <button id="bStale" class="b-amb">Decoy: stale report</button>
     <button id="bCam" class="b-gray">CAM 1 view</button>
@@ -963,64 +965,81 @@ function arrive(p) {
 /* ============ trains & demand ============ */
 const PERIOD = 42; let nextArr = 26, lastArr = -99, arrivalCount = 0, waveLong = 0, lastWaveLong = 0, waveLogged = true;
 let decoyUntil = -1, decoyQueue = 0, decoyT = 0, decoyMaxStop = 0, decoyMaxDwell = 0, decoyLogged = true;
-let redirect = false, staleUntil = -1, redirectMoved = 0, redirectAt = 0, redirectFail = false;
+let redirect = false, staleUntil = -1, redirectMoved = 0, redirectAt = 0, redirectFail = false, redirectRetryT = 0, redirectMovedAtClick = 0;
 const GATEB_SLOTS = [22, 28.5, 35, 41.5], GATEB_QUEUE0 = 15.5, GATEB_STEP = 6.5;
 let gateBStats = { occ: 0, queue: 0, queue_m: 0, max_dwell: 0, zebra: 0, zebra_s: 0 };
 let congLevel = 0, congUp = 0, congDown = 0;
+let appT = 0, appActive = false, appClearT = 0, appCarsN = 0, appMeters = 0;
 function gateBOccupied() { return eb.filter(o => o.gateB && o.gateBSlot != null && o.state !== 'leaving').length; }
+function gateBInbound() { return eb.filter(o => o.gateB && o.gateBSlot == null && o.state !== 'leaving').length; }
+function gateBFree() { return Math.max(0, 4 - gateBOccupied() - gateBInbound()); }
+const GATEB_DOOR_X = 22;
+function spawnGateBPax(v) {
+  if (peds.some(p => p.kind === 'pax' && p.car === v)) return;
+  addPed({ kind: 'pax', x: DOOR_A.x + rand(-1, 1), z: DOOR_A.z, tx: GATEB_DOOR_X, tz: 5.0, car: v, speed: rand(2.2, 2.6) });
+}
 function gateBAssign(v) {
-  v.gateBWaitT = 0;
-  const used = new Set(eb.filter(o => o !== v && o.gateB && o.gateBSlot != null && o.state !== 'leaving').map(o => o.gateBSlot));
-  let slot = -1;
-  for (let i = 0; i < 4; i++) if (!used.has(i)) { slot = i; break; }
-  if (slot >= 0) { v.gateBSlot = slot; v.gateBQueued = false; v.stopX = GATEB_SLOTS[slot]; }
-  else {
-    v.gateBSlot = null; v.gateBQueued = true;
-    const q = eb.filter(o => o !== v && o.gateB && o.gateBQueued).length;
-    v.stopX = GATEB_QUEUE0 - q * GATEB_STEP;
-  }
-  retargetPax(v);
-  v.state = 'driving'; v.moveAlong = false;
+  v.gateBWaitT = 0; v.gateBSlot = null; v.gateBQueued = false; v.gateBHeld = true; v.gateBHeldT = 0;
+  v.stopX = 13.5; v.state = 'driving'; v.moveAlong = false;
+  spawnGateBPax(v);
 }
 function retargetPax(v) {
   const pax = peds.find(p => p.kind === 'pax' && p.car === v);
-  if (pax) { pax.tx = v.stopX + rand(-.6, .6); pax.tz = 5.0; }
-  else { v.paxAt = null; v.paxSpawned = false; v.boarded = false; }
+  if (pax) { pax.tx = GATEB_DOOR_X; pax.tz = 5.0; }
 }
 function gateBPromote() {
   for (let i = 0; i < 4; i++) {
     if (eb.some(o => o.gateB && o.gateBSlot === i && o.state !== 'leaving')) continue;
-    const q = eb.filter(o => o.gateB && o.gateBQueued && o.state !== 'leaving').sort((a, b) => b.x - a.x)[0];
-    if (q) { q.gateBSlot = i; q.gateBQueued = false; q.stopX = GATEB_SLOTS[i]; q.state = 'go'; q.moveAlong = true; }
+    const cand = eb.filter(o => o.gateB && o.gateBSlot == null && o.state !== 'leaving' && !o.boarded)
+      .sort((a, b) => b.x - a.x).find(o => o.x > 12 && (() => {
+        const pax = peds.find(p => p.kind === 'pax' && p.car === o);
+        return pax && (GATEB_DOOR_X - pax.x) / (pax.speed || 1.4) <= 20;
+      })());
+    if (cand) { cand.gateBSlot = i; cand.gateBHeld = false; cand.stopX = GATEB_SLOTS[i]; cand.state = 'driving'; cand.moveAlong = false; log(`Gate B slot ${i} assigned · passenger walking`); }
   }
 }
 function gateBTick(dt) {
-  gateBPromote();
   let cars = eb.filter(v => v.gateB && v.state !== 'leaving');
   for (const v of cars) v.gateBWaitT = (v.gateBWaitT || 0) + dt * TS;
+  for (const v of cars) if (!v.boarded && (v.gateBSlot == null || v.state === 'parked')) spawnGateBPax(v);
+  gateBPromote();
   for (const v of cars) {
-    if (v.gateBSlot == null || v.state !== 'parked') continue;
-    v.gateBSlotT = (v.gateBSlotT || 0) + dt * TS;
-    if (v.gateBSlotT >= 60) {
-      log(`Gate B slot released after ${Math.round(v.gateBSlotT)} s (passenger no-show)`);
-      leave(v);
+    if (v.gateBSlot == null) { v.gateBHeldT = (v.gateBHeldT || 0) + dt * TS; }
+    else if (v.state === 'parked') {
+      v.gateBSlotT = (v.gateBSlotT || 0) + dt * TS;
+      if (v.gateBSlotT >= 60) { log(`Gate B slot released after ${Math.round(v.gateBSlotT)} s (passenger no-show)`); leave(v); }
     }
+    if (v.gateBWaitT >= 180) { log(`Gate B total wait ${Math.round(v.gateBWaitT)} s — released (slot)`); METRICS.gateB_released_total_wait++; leave(v); }
   }
   gateBPromote();
   cars = eb.filter(v => v.gateB && v.state !== 'leaving');
-  const occ = cars.filter(v => v.gateBSlot != null).length;
-  const q = cars.filter(v => v.gateBQueued).length;
+  const occ = cars.filter(v => v.gateBSlot != null && v.state === 'parked').length;
+  const q = 0;
   const maxDwell = cars.reduce((m, v) => Math.max(m, v.gateBWaitT || 0), 0);
-  const zebra = cars.some(v => (v.x + v.len / 2) > ZEBRA - 1.3 && (v.x - v.len / 2) < ZEBRA + 1.3);
-  gateBStats = { occ, queue: q, queue_m: +(q * GATEB_STEP).toFixed(1), max_dwell: maxDwell, zebra: zebra ? 1 : 0, zebra_s: gateBStats.zebra_s + (zebra ? dt * TS : 0) };
-  METRICS.gateB_occ = occ; METRICS.gateB_queue = q; METRICS.gateB_queue_m = gateBStats.queue_m;
-  METRICS.gateB_max_dwell_s = +maxDwell.toFixed(1); METRICS.zebra_blocked = zebra ? 1 : 0;
-  METRICS.zebra_blocked_s = +gateBStats.zebra_s.toFixed(1);
-  if (redirect && !redirectFail && redirectAt && (t - redirectAt) * TS >= 90) {
-    if ((eb.some(v => v.state === 'parked' && !v.gateB && v.parkedT * TS >= LONG_S)) || occ >= 4) {
-      redirectFail = true;
-      log(`⚠️ Redirect not effective — Gate A still congested, Gate B at ${occ}/4`);
+  const maxSlot = cars.reduce((m, v) => Math.max(m, v.gateBSlotT || 0), 0);
+  const heldMax = cars.reduce((m, v) => Math.max(m, v.gateBHeldT || 0), 0);
+  const zebra = cars.some(v => v.v < .3 && (v.x + v.len / 2) > ZEBRA - 1.3 && (v.x - v.len / 2) < ZEBRA + 1.3);
+  if (zebra && !window._zebraAssert) { window._zebraAssert = true; log('ASSERTION zebra encroachment'); }
+  gateBStats = { occ, queue: q, queue_m: 0, max_dwell: maxDwell, max_slot: maxSlot, held: heldMax, zebra: zebra ? 1 : 0, zebra_s: gateBStats.zebra_s + (zebra ? dt * TS : 0) };
+  METRICS.gateB_occ = occ; METRICS.gateB_queue = q; METRICS.gateB_queue_m = 0;
+  METRICS.gateB_max_dwell_s = +maxDwell.toFixed(1); METRICS.gateB_slot_dwell_max_s = +maxSlot.toFixed(1);
+  METRICS.zebra_blocked = zebra ? 1 : 0; METRICS.zebra_blocked_s = +gateBStats.zebra_s.toFixed(1);
+  if (redirect) {
+    redirectRetryT += dt * TS;
+    if (redirectRetryT >= 10) {
+      redirectRetryT = 0;
+      const waiting = eb.filter(v => v.intent === 'pickup' && !v.gateB && (v.state === 'parked' || v.state === 'approach'));
+      const free = gateBFree();
+      if (waiting.length && free > 0) {
+        const v = waiting[0]; v.gateB = true; v.zone0 = 21.5; gateBAssign(v);
+        redirectMoved++; METRICS.interventions.redirect_moved++;
+        log(`Retry: redirected 1 of ${waiting.length} · Gate B has ${free} free${STAGE ? ' (simulated)' : ''}`);
+      }
     }
+  }
+  if (redirect && !redirectFail && redirectMovedAtClick > 0 && redirectAt && (t - redirectAt) * TS >= 90 && gateBFree() === 0 && occ >= 4) {
+    redirectFail = true;
+    log(`⚠️ Redirect not effective — Gate A still congested, Gate B at ${occ}/4`);
   }
 }
 const timers = { wave: 0, bg: 0, thru: 0, wb: 0, bus: 14, zebra: 2 };
@@ -1066,14 +1085,14 @@ function demand(dt) {
 }
 
 /* ============ driver behaviour ============ */
-function leave(v) { v.state = 'leaving'; v.stopX = null; if (v.gateB) { v.gateBSlot = null; v.gateBQueued = false; v.gateBWaitT = 0; } }
+function leave(v) { v.state = 'leaving'; v.stopX = null; if (v.gateB) { if (v.boarded) { METRICS.gateB_boarded++; log('Gate B car released (passenger boarded)'); } else METRICS.gateB_no_show++; v.gateBSlot = null; v.gateBQueued = false; v.gateBWaitT = 0; } }
 function kerbLogic(v, L, gap, dt) {
   if (v.state === 'driving' && v.stopX != null) {
     if (L && L.state === 'parked' && gap < 6 && (L.x - v.x) * v.dir > 0 && L.x < v.stopX + 3) {
       const cand = L.x - (L.len + v.len) / 2 - .5;
       if (cand >= v.zone0) v.stopX = Math.min(v.stopX, cand); else { v.intent = 'through'; v.stopX = null; return; }
     }
-    if (v.intent === 'pickup' && !v.injected && v.x < v.zone0 && v.stillT > 2) { v.intent = 'through'; v.stopX = null; return; }   // kerb full: drive on
+    if (v.intent === 'pickup' && !v.injected && !v.gateB && v.x < v.zone0 && v.stillT > 2) { v.intent = 'through'; v.stopX = null; return; }   // kerb full: drive on (not Gate B)
     if (v.stopX < v.x - .3) v.stopX = v.x + v.v * v.v / 12 + .2;
     const queuedInZone = v.v < .12 && v.stillT > .6 && v.x >= v.zone0 - .5 && L && L.state === 'parked' && gap < 2;
     if ((Math.abs(v.stopX - v.x) < .3 && v.v < .12) || queuedInZone) {
@@ -1363,6 +1382,15 @@ function engine(dt) {
 
   // state + visuals
   gateBTick(dt);
+  const appCars = eb.filter(v => v.x < ZONE0 && v.x > X0 && v.v < 1.5).sort((a, b) => b.x - a.x);
+  let appN = 0, prevX = ZONE0;
+  for (const v of appCars) { if (prevX - v.x > 10) break; appN++; prevX = v.x; }
+  appCarsN = appN; appMeters = +(appN * 6.5).toFixed(1);
+  METRICS.gateA_approach_cars = appN; METRICS.gateA_approach_m = appMeters;
+  if (appN >= 5 || appMeters >= 35) {
+    appT += dt * TS; appClearT = 0;
+    if (appT >= 20 && !appActive) { appActive = true; METRICS.gateA_watch_fires++; log(`status WATCH · Gate A approach queue (${appN} cars, ${appMeters | 0} m)`); }
+  } else { appT = 0; if (appActive) { appClearT += dt * TS; if (appClearT >= 30) appActive = false; } }
   let state = 'NORMAL';
   if (parkedZone.length && !kerbLost) state = 'NORMAL · drop-offs';
   if (busBlk && !kerbLost) state = 'WATCH · bus in lane (short stops)';
@@ -1377,14 +1405,14 @@ function engine(dt) {
   if (!inc && t < recoveredUntil) state = 'RECOVERED';
   if (!inc && risk.visibility !== 'clear') state = 'WATCH · visibility limited';
   if (STAGE && stageWarn && !stageStop && !inc) state = 'WATCH · early warning';
-  const gWatch = gateBStats.occ >= 3 || gateBStats.queue >= 2 || gateBStats.max_dwell >= 90 || mouthHeld;
-  const gIncident = (gateBStats.occ >= 4 && gateBStats.queue >= 4) || gateBStats.max_dwell >= 180 || (gateBStats.zebra && gateBStats.zebra_s >= 20) || (mouthHeld && parkedZone.length > 0);
+  const gWatch = gateBStats.occ >= 3 || gateBStats.max_dwell >= 90 || gateBStats.held >= 20 || appMeters >= 35;
+  const gIncident = (gateBStats.occ >= 4 && appMeters >= 35) || gateBStats.queue >= 2;
   let gWant = gIncident ? 2 : gWatch ? 1 : 0;
   if (redirectFail && gWant < 1) gWant = 1;
   const lvlName = n => n === 2 ? 'INCIDENT' : n === 1 ? 'WATCH' : 'NORMAL';
   if (gWant > congLevel) {
     congDown = 0; congUp += dt * TS;
-    if (congUp >= (gWant === 2 ? 20 : 10)) {
+    if (congUp >= (gWant === 2 ? 30 : 10)) {
       const why = gateBStats.zebra ? `zebra blocked ${gateBStats.zebra_s | 0} s` : gWant === 2 ? 'Gate B full with queue' : 'Gate B filling';
       log(`status ${lvlName(congLevel)} → ${lvlName(gWant)} (${why})`);
       congLevel = gWant; congUp = 0;
@@ -1393,9 +1421,10 @@ function engine(dt) {
     congUp = 0; congDown += dt * TS;
     if (congDown >= (congLevel === 2 ? 60 : 30)) { const old = congLevel; congLevel--; log(`status ${lvlName(old)} → ${lvlName(congLevel)} (congestion eased)`); congDown = 0; }
   } else { congUp = 0; congDown = 0; }
-  if (!inc && congLevel === 2) state = 'INCIDENT · Gate B congestion';
-  else if (!inc && congLevel === 1 && (state === 'NORMAL' || state === 'NORMAL · drop-offs')) state = 'WATCH · Gate B congestion';
-  const col = { 'NORMAL': '#16a34a', 'NORMAL · drop-offs': '#16a34a', 'WATCH · kerb lane lost': '#ca8a04', 'WATCH · bus in lane (short stops)': '#a16207', 'WATCH · visibility limited': '#b45309', 'WATCH · early warning': '#b45309', 'WATCH · bus due': '#ca8a04', 'RECOVERED': '#16a34a', 'INCIDENT · awaiting warden': '#dc2626', 'INCIDENT · confirmed': '#dc2626', 'INCIDENT · bus breakdown': '#dc2626', 'INCIDENT · bus due': '#dc2626', 'CRITICAL': '#dc2626', 'WATCH · Gate B congestion': '#ca8a04', 'INCIDENT · Gate B congestion': '#dc2626' };
+  if (!inc && !STAGE && appActive && congLevel < 2) state = 'WATCH · Gate A approach queue';
+  if (!inc && congLevel === 2) state = 'INCIDENT · Gate A approach queue';
+  else if (!inc && congLevel === 1 && (state === 'NORMAL' || state === 'NORMAL · drop-offs')) state = gateBStats.held >= 20 ? 'WATCH · zebra stop-line hold' : gateBStats.occ >= 3 ? 'WATCH · Gate B cap' : 'WATCH · Gate A approach queue';
+  const col = { 'NORMAL': '#16a34a', 'NORMAL · drop-offs': '#16a34a', 'WATCH · kerb lane lost': '#ca8a04', 'WATCH · bus in lane (short stops)': '#a16207', 'WATCH · visibility limited': '#b45309', 'WATCH · early warning': '#b45309', 'WATCH · bus due': '#ca8a04', 'RECOVERED': '#16a34a', 'INCIDENT · awaiting warden': '#dc2626', 'INCIDENT · confirmed': '#dc2626', 'INCIDENT · bus breakdown': '#dc2626', 'INCIDENT · bus due': '#dc2626', 'CRITICAL': '#dc2626', 'WATCH · Gate B congestion': '#ca8a04', 'INCIDENT · Gate B congestion': '#dc2626', 'WATCH · Gate A approach queue': '#ca8a04' };
   $('status').textContent = state; $('status').style.background = col[state];
 
   const blink = (Math.sin(t * 8) + 1) / 2;
@@ -1434,7 +1463,7 @@ function verScore(x) {
   const s = z.reduce((a, v, i) => a + v * VERIFIER.weights[i], VERIFIER.bias);
   return 1 / (1 + Math.exp(-s));
 }
-try { const s = parseFloat(localStorage.getItem('kerb_long_s')); if (s >= 60 && s <= 300) LONG_S = s; } catch { }
+try { const s = parseFloat(localStorage.getItem('kerb_long_s')); if (s >= 60 && s <= 180) LONG_S = s; } catch { }
 if (STAGE) LONG_S = 120;                       // frozen threshold on the stage preset
 function persistLongS() { if (STAGE) return; try { localStorage.setItem('kerb_long_s', LONG_S); } catch { } }
 const history = [];
@@ -1452,7 +1481,8 @@ const METRICS = {
   warning_lead_time_s: null, pax_person_seconds_in_lane: 0, unloading_prevented: false,
   alight_count: 0, alight_exposure_person_s: 0, board_count: 0, board_exposure_person_s: 0,
   hold_requests: 0, hold_too_late: 0,
-  gateB_queue_max: 0, gateB_occ: 0, gateB_queue: 0, gateB_queue_m: 0, gateB_max_dwell_s: 0, zebra_blocked: 0, zebra_blocked_s: 0,
+  gateB_queue_max: 0, gateB_occ: 0, gateB_queue: 0, gateB_queue_m: 0, gateB_max_dwell_s: 0, gateB_slot_dwell_max_s: 0, zebra_blocked: 0, zebra_blocked_s: 0,
+  gateB_boarded: 0, gateB_no_show: 0, gateB_released_total_wait: 0, through_mean_mps: 0, through_mean_adj_mps: 0, gateA_approach_cars: 0, gateA_approach_m: 0, gateA_watch_fires: 0,
   evidence_before_deadline_5g: null, evidence_margin_5g: null,
   evidence_before_deadline_4g: null, evidence_margin_4g: null,
   cause_counts: { mouth_blocked: 0, no_gap: 0, unknown: 0 },
@@ -1472,7 +1502,8 @@ function resetMetrics() {
     ped_exposure_person_s: 0, ped_exposure_max: 0, _obstructing: false, _busBlk: false,
     warning_lead_time_s: null, pax_person_seconds_in_lane: 0, unloading_prevented: false,
     alight_count: 0, alight_exposure_person_s: 0, board_count: 0, board_exposure_person_s: 0, board_count: 0, board_exposure_person_s: 0,
-    hold_requests: 0, hold_too_late: 0, gateB_queue_max: 0, gateB_occ: 0, gateB_queue: 0, gateB_queue_m: 0, gateB_max_dwell_s: 0, zebra_blocked: 0, zebra_blocked_s: 0,
+    hold_requests: 0, hold_too_late: 0, gateB_queue_max: 0, gateB_occ: 0, gateB_queue: 0, gateB_queue_m: 0, gateB_max_dwell_s: 0, gateB_slot_dwell_max_s: 0, zebra_blocked: 0, zebra_blocked_s: 0,
+  gateB_boarded: 0, gateB_no_show: 0, gateB_released_total_wait: 0, through_mean_mps: 0, through_mean_adj_mps: 0, gateA_approach_cars: 0, gateA_approach_m: 0, gateA_watch_fires: 0,
     evidence_before_deadline_5g: null, evidence_margin_5g: null,
     evidence_before_deadline_4g: null, evidence_margin_4g: null,
     cause_counts: { mouth_blocked: 0, no_gap: 0, unknown: 0 },
@@ -1481,7 +1512,16 @@ function resetMetrics() {
     zone_center_vs_ground_changes: 0,
   });
 }
+let thruWin = [];
 function metricsTick(dt, s) {
+  const thru = eb.filter(v => v.lane === 1 && v.intent === 'through');
+  thruWin.push({ t, sum: thru.reduce((a, v) => a + v.v, 0), n: thru.length, bus: !!s.busBlk });
+  thruWin = thruWin.filter(x => t - x.t <= 10);
+  const tn = thruWin.reduce((a, x) => a + x.n, 0);
+  METRICS.through_mean_mps = tn ? +(thruWin.reduce((a, x) => a + x.sum, 0) / tn).toFixed(2) : 0;
+  const adjWin = thruWin.filter(x => !x.bus);
+  const an = adjWin.reduce((a, x) => a + x.n, 0);
+  METRICS.through_mean_adj_mps = an ? +(adjWin.reduce((a, x) => a + x.sum, 0) / an).toFixed(2) : 0;
   METRICS.sim_s = +(t * TS).toFixed(1);
   if (s.kerbLost) {
     if (!METRICS._obstructing) { METRICS._obstructing = true; METRICS.obstruction_episodes++; }
@@ -1651,6 +1691,9 @@ function hud(s) {
     $('pr').parentElement.style.display = 'flex';
     $('pr').textContent = STAGE ? 'not measured' : s.onRoad;
   }
+  $('gateARow').style.display = 'flex';
+  $('gateA').textContent = `${appCarsN} cars · ${appMeters | 0} m${STAGE ? ' (simulated)' : ''}`;
+  $('bStopRed').disabled = !redirect;
   if (redirect) { $('redRow').style.display = 'flex'; $('redState').textContent = `Gate B · ${redirectMoved} moved`; }
   else $('redRow').style.display = 'none';
   $('sg').textContent = signOn() ? 'ON (human-confirmed)' : inc ? 'HELD (awaiting confirm)' : 'OFF';
@@ -1673,7 +1716,7 @@ function hud(s) {
     const sb = eb.find(v => v.intent === 'bus');
     const simPax = peds.filter(p => p.kind === 'busroad' && onCarriage(p)).length;
     const simLong = eb.filter(v => v.state === 'parked' && !v.gateB && v.parkedT * TS >= LONG_S).length;
-    $('simBody').innerHTML = `bus phase: ${sb ? sb.phase : '—'}<br>pax on carriageway: ${simPax}<br>alight ${METRICS.alight_count} · board ${METRICS.board_count}<br>Gate B: ${gateBStats.occ}/4 slots · queue ${gateBStats.queue} (${gateBStats.queue_m} m) · ${gateBStats.zebra ? 'ZEBRA BLOCKED ' + (gateBStats.zebra_s | 0) + ' s' : 'zebra clear'}<br>long waiters: ${simLong}<br><span class="muted">evaluation only — not read by the camera path</span>`;
+    $('simBody').innerHTML = `bus phase: ${sb ? sb.phase : '—'}<br>pax on carriageway: ${simPax}<br>alight ${METRICS.alight_count} · board ${METRICS.board_count}<br>${STAGE ? '' : `Gate B: ${gateBStats.occ}/4 · queue ${gateBStats.queue} (${gateBStats.queue_m} m) · wait max ${gateBStats.max_dwell | 0} s · slot max ${gateBStats.max_slot | 0} s · ${gateBStats.zebra ? 'ZEBRA BLOCKED ' + (gateBStats.zebra_s | 0) + ' s' : 'zebra clear'}<br>`}long waiters: ${simLong}<br><span class="muted">evaluation only — not read by the camera path</span>`;
   }
   $('clipT').textContent = `${uploadTime().toFixed(1)} s`;
   $('camN').textContent = Math.floor(UL[net] / PER_CAM);
@@ -1720,7 +1763,7 @@ function confirmIncident(auto) {
   inc.confirmed = true; inc.confirmT = t; inc.noClip = !(clip && clip.done);
   persistEvent(inc, 'confirmed');
   METRICS.verified++; METRICS.time_to_verify_s.push(+((t - inc.t0)).toFixed(1)); METRICS.interventions.confirm++;
-  if (!auto && !STAGE) { LONG_S = Math.max(60, LONG_S * .95); persistLongS(); }
+  if (!auto && !STAGE) { LONG_S = Math.max(60, Math.min(180, LONG_S * .95)); persistLongS(); }
   tl(`Warden confirmed${inc.noClip ? ' (before the clip arrived)' : ' after watching the clip'} · advisory sign ON`);
   log(`🟠 Warden confirmed incident #${inc.id}. Sign is now ON.${STAGE ? ' Threshold frozen at 120 s.' : ` Long-wait limit tuned to ${LONG_S | 0} s.`}`);
   sendPacket([wardenPt(), CELL, EDGE], 0x22c55e, 's', .5);
@@ -1729,7 +1772,7 @@ function confirmIncident(auto) {
 $('bConf').onclick = () => confirmIncident(false);
 $('bFA').onclick = () => {
   if (!inc) return; METRICS.false_alerts++; METRICS.interventions.false_alarm++;
-  if (!STAGE) { LONG_S = Math.min(300, LONG_S * 1.10); persistLongS(); }
+  if (!STAGE) { LONG_S = Math.min(180, LONG_S * 1.10); persistLongS(); }
   congLevel = 0; congUp = 0; congDown = 0; redirectFail = false;
   log(`↩️ Warden marked it a false alarm.${STAGE ? ' Threshold frozen at 120 s.' : ` Long-wait limit raised to ${LONG_S | 0} s (stricter).`}`); closeIncident('false alarm');
 };
@@ -1742,31 +1785,27 @@ function dispatchWarden(auto) {
 }
 $('bDisp').onclick = () => dispatchWarden(false);
 $('bRed').onclick = () => {
-  if (redirect) {
-    redirect = false; $('bRed').textContent = 'Redirect pick-ups → Gate B';
-    $('redRow').style.display = 'none';
-    const away = eb.filter(v => v.gateB).length;
-    log(`↪️ Redirect off — ${away} pick-up(s) still at Gate B.`);
-    return;
-  }
-  const onZebra = peds.filter(p => p.kind === 'zebra' && onCarriage(p)).length;
-  const qB = eb.filter(v => v.x > 12 && v.x < 24 && v.v < .3).length;
-  if (onZebra >= 3 || qB >= 3) {
-    const reason = qB >= 3 ? `Gate B queue full (${qB})` : `${onZebra} people on the crossing`;
-    log(`↪️ redirect blocked — ${reason}`);
+  const waiting = eb.filter(v => v.intent === 'pickup' && !v.gateB && (v.state === 'parked' || v.state === 'approach'));
+  const free = gateBFree();
+  if (free <= 0) {
+    log(`Gate B full — redirect held${STAGE ? ' (simulated)' : ''}`);
     $('bRed').classList.remove('flash'); void $('bRed').offsetWidth; $('bRed').classList.add('flash');
-    if (inc) tl(`Redirect blocked — ${reason}`);
     return;
   }
-  const targets = eb.filter(v => v.intent === 'pickup' && !v.gateB && (v.state === 'parked' || v.state === 'approach'));
+  const targets = waiting.slice(0, free);
   for (const v of targets) { v.gateB = true; v.zone0 = 21.5; gateBAssign(v); }
-  redirectAt = t; redirectFail = false;
-  redirect = true; redirectMoved += targets.length;
+  redirectMovedAtClick = targets.length;
+  if (targets.length) { redirectAt = t; redirectFail = false; redirectRetryT = 0; redirect = true; }
+  redirectMoved += targets.length;
   METRICS.interventions.redirect++; METRICS.interventions.redirect_moved += targets.length;
-  $('bRed').textContent = 'Stop redirect';
   $('redRow').style.display = 'flex'; $('redState').textContent = `Gate B · ${redirectMoved} moved`;
-  log(`↪️ ${targets.length} waiting pick-ups redirected to Gate B · kerb cleared`);
-  if (inc) tl(`${targets.length} pick-up(s) redirected to Gate B`);
+  log(`Redirected ${targets.length} of ${waiting.length} · Gate B has ${free} free${STAGE ? ' (simulated)' : ''}`);
+  if (inc) tl(`Redirected ${targets.length} pick-up(s) to Gate B`);
+};
+$('bStopRed').onclick = () => {
+  redirect = false; $('bStopRed').disabled = true;
+  $('redRow').style.display = 'none';
+  log('Redirect disabled — retries stopped');
 };
 function injectWaiters() {
   let n = 0;
@@ -1800,6 +1839,7 @@ $('bOps').onclick = () => { if (!inc) return; METRICS.interventions.ops++; tl('O
 $('bReop').onclick = () => {
   if (!inc || !inc.confirmed) return;
   METRICS.interventions.reopen++;
+  if (redirect) { redirect = false; $('bRed').textContent = 'Redirect pick-ups → Gate B'; $('redRow').style.display = 'none'; log('Redirect disabled — retries stopped'); }
   const n = eb.filter(v => v.state === 'parked' && !v.gateB);
   n.forEach(v => v.moveAlong = true);
   tl(`Lane ordered reopened · ${n.length} parked car(s) instructed to leave`);
