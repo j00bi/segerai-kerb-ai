@@ -92,16 +92,22 @@ lane both flows cross the carriageway and accrue exposure. An accepted hold befo
 suppresses both, which is why the hold is the intervention worth arguing about.
 
 **Coordinator actions** — `Redirect pick-ups → Gate B` sends only as many cars as Gate B has
-**free slots**; passengers walk to Gate B from the station, the zebra is kept clear, and overflow
-stays at Gate A. The log names the arithmetic (`Redirected 2 of 3 · Gate B has 2 free`) and refuses
-outright when there is nowhere to send them (`Gate B full — redirect held`), leaving the
-recommendation at `Dispatch warden`. Retries drain the leftover cars one at a time as slots free;
-every click is a fresh attempt (`Redirected 2 of 3 · Gate B has 2 free`), and a separate
-`Stop redirect` toggle halts the retries. If the hub is genuinely overloaded — many cars, no free
-slot — the log still says `Redirect not effective` rather than pretending the queue was solved.
-Cars that drive the loop re-enter the Gate A approach and **are counted** in its queue figure;
-that number is honest, not a bug. `Dispatch warden`, `Request tow` and `Reopen lane` change the
-scene; the barrier and ops-desk buttons are audit-only stubs and are labelled as such when pressed.
+**free slots** (`free = 4 − occupied − inbound`); passengers walk to Gate B from the station in
+about 14–16 sim-seconds, a car takes a slot only once its passenger is within ~20 s, the zebra is
+kept clear, and overflow stays at Gate A. The log names the arithmetic (`Redirected 4 of 9 · Gate B
+has 4 free`) and refuses outright when there is nowhere to send them (`Gate B full — redirect
+held`), leaving the recommendation at `Dispatch warden`. Retries drain the leftover cars one at a
+time as slots free; every click is a fresh attempt (`Redirected 2 of 3 · Gate B has 2 free`), and a
+separate `Stop redirect` toggle halts the retries. If the hub is genuinely overloaded — many cars,
+no free slot — the log still says `Redirect not effective` rather than pretending the queue was
+solved. Cars that drive the loop re-enter the Gate A approach and **are counted** in its queue
+figure; that number is honest, not a bug. `Dispatch warden`, `Request tow` and `Reopen lane` change
+the scene; the barrier and ops-desk buttons are audit-only stubs and are labelled as such when
+pressed.
+
+**Zebra accounting** — `zebra_blocked` counts only cars **stopped** in the 18 ± 1.3 m band; cars
+driving across it are counted separately in `zebra_drive_through`, so "the zebra is clear" and
+"cars crossed the zebra" are different statements and never get conflated.
 
 **Video** — `demo.mp4` predates the capacity-aware redirect and the zebra keep-clear rule: it shows
 an instant `LOST → open` redirect with no queue behind it. The screenshots in `submission/` are
