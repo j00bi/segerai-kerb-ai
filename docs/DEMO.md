@@ -95,9 +95,10 @@ suppresses both, which is why the hold is the intervention worth arguing about.
 **free slots**; passengers walk to Gate B from the station, the zebra is kept clear, and overflow
 stays at Gate A. The log names the arithmetic (`Redirected 2 of 3 · Gate B has 2 free`) and refuses
 outright when there is nowhere to send them (`Gate B full — redirect held`), leaving the
-recommendation at `Dispatch warden`. Retries drain the leftover cars one at a time as slots free,
-and a second click stops them. If the hub is genuinely overloaded — many cars, no free slot — the
-log still says `Redirect not effective` rather than pretending the queue was solved.
+recommendation at `Dispatch warden`. Retries drain the leftover cars one at a time as slots free;
+every click is a fresh attempt (`Redirected 2 of 3 · Gate B has 2 free`), and a separate
+`Stop redirect` toggle halts the retries. If the hub is genuinely overloaded — many cars, no free
+slot — the log still says `Redirect not effective` rather than pretending the queue was solved.
 Cars that drive the loop re-enter the Gate A approach and **are counted** in its queue figure;
 that number is honest, not a bug. `Dispatch warden`, `Request tow` and `Reopen lane` change the
 scene; the barrier and ops-desk buttons are audit-only stubs and are labelled as such when pressed.
