@@ -963,16 +963,58 @@ function arrive(p) {
 /* ============ trains & demand ============ */
 const PERIOD = 42; let nextArr = 26, lastArr = -99, arrivalCount = 0, waveLong = 0, lastWaveLong = 0, waveLogged = true;
 let decoyUntil = -1, decoyQueue = 0, decoyT = 0, decoyMaxStop = 0, decoyMaxDwell = 0, decoyLogged = true;
-let redirect = false, staleUntil = -1, redirectMoved = 0;
+let redirect = false, staleUntil = -1, redirectMoved = 0, redirectAt = 0, redirectFail = false;
+const GATEB_SLOTS = [22, 28.5, 35, 41.5], GATEB_QUEUE0 = 15.5, GATEB_STEP = 6.5;
+let gateBStats = { occ: 0, queue: 0, queue_m: 0, max_dwell: 0, zebra: 0, zebra_s: 0 };
+let congLevel = 0, congUp = 0, congDown = 0;
+function gateBOccupied() { return eb.filter(o => o.gateB && o.gateBSlot != null && o.state !== 'leaving').length; }
+function gateBAssign(v) {
+  const used = new Set(eb.filter(o => o !== v && o.gateB && o.gateBSlot != null && o.state !== 'leaving').map(o => o.gateBSlot));
+  let slot = -1;
+  for (let i = 0; i < 4; i++) if (!used.has(i)) { slot = i; break; }
+  if (slot >= 0) { v.gateBSlot = slot; v.gateBQueued = false; v.stopX = GATEB_SLOTS[slot]; }
+  else {
+    v.gateBSlot = null; v.gateBQueued = true;
+    const q = eb.filter(o => o !== v && o.gateB && o.gateBQueued).length;
+    v.stopX = GATEB_QUEUE0 - q * GATEB_STEP;
+  }
+  v.state = 'go'; v.moveAlong = true;
+}
+function gateBPromote() {
+  for (let i = 0; i < 4; i++) {
+    if (eb.some(o => o.gateB && o.gateBSlot === i && o.state !== 'leaving')) continue;
+    const q = eb.filter(o => o.gateB && o.gateBQueued && o.state !== 'leaving').sort((a, b) => b.x - a.x)[0];
+    if (q) { q.gateBSlot = i; q.gateBQueued = false; q.stopX = GATEB_SLOTS[i]; q.state = 'go'; q.moveAlong = true; }
+  }
+}
+function gateBTick(dt) {
+  gateBPromote();
+  const cars = eb.filter(v => v.gateB && v.state !== 'leaving');
+  const occ = cars.filter(v => v.gateBSlot != null).length;
+  const q = cars.filter(v => v.gateBQueued).length;
+  const maxDwell = cars.reduce((m, v) => Math.max(m, (v.state === 'parked' ? v.parkedT : 0) * TS), 0);
+  const zebra = cars.some(v => (v.x + v.len / 2) > ZEBRA - 1.3 && (v.x - v.len / 2) < ZEBRA + 1.3);
+  gateBStats = { occ, queue: q, queue_m: +(q * GATEB_STEP).toFixed(1), max_dwell: maxDwell, zebra: zebra ? 1 : 0, zebra_s: gateBStats.zebra_s + (zebra ? dt * TS : 0) };
+  METRICS.gateB_occ = occ; METRICS.gateB_queue = q; METRICS.gateB_queue_m = gateBStats.queue_m;
+  METRICS.gateB_max_dwell_s = +maxDwell.toFixed(1); METRICS.zebra_blocked = zebra ? 1 : 0;
+  METRICS.zebra_blocked_s = +gateBStats.zebra_s.toFixed(1);
+  if (redirect && !redirectFail && redirectAt && (t - redirectAt) * TS >= 90) {
+    if ((eb.some(v => v.state === 'parked' && !v.gateB && v.parkedT * TS >= LONG_S)) || occ >= 4) {
+      redirectFail = true;
+      log(`⚠️ Redirect not effective — Gate A still congested, Gate B at ${occ}/4`);
+    }
+  }
+}
 const timers = { wave: 0, bg: 0, thru: 0, wb: 0, bus: 14, zebra: 2 };
 
 function spawnPickup() {
   const comply = rnd() < .4, wantB = rnd() < .7, near = rnd() < .1;   // always consume: matched streams across modes
   if (signOn() && comply) { addVeh(eb, { type: 'car', lane: 0, intent: 'through', homeKerb: true }); return; } // complies with sign
-  const gateB = redirect && wantB;
+  const gateB = redirect && wantB && (gateBOccupied() < 3 || rnd() < 0.33);
   const stopX = gateB ? rand(23, 28) : near ? rand(-3, 1.5) : clamp(-10 + rand(-4, 4), -14, -6);
   const waitFor = (nextArr - t) < 26 ? arrivalCount + 1 : ((t - lastArr) < 8 ? arrivalCount : arrivalCount + 1);
-  addVeh(eb, { type: 'car', lane: 0, intent: 'pickup', stopX, gateB, zone0: gateB ? 21.5 : ZONE0, waitFor });
+  const nv = addVeh(eb, { type: 'car', lane: 0, intent: 'pickup', stopX, gateB, zone0: gateB ? 21.5 : ZONE0, waitFor });
+  if (gateB && nv) gateBAssign(nv);
 }
 function spawnDropoff() { return addVeh(eb, { type: 'car', lane: 0, intent: 'dropoff', stopX: clamp(-10 + rand(-4, 4), -14, -6), zone0: ZONE0, leaveAfter: rand(2, 5) }); }
 
@@ -1006,7 +1048,7 @@ function demand(dt) {
 }
 
 /* ============ driver behaviour ============ */
-function leave(v) { v.state = 'leaving'; v.stopX = null; }
+function leave(v) { v.state = 'leaving'; v.stopX = null; if (v.gateB) { v.gateBSlot = null; v.gateBQueued = false; } }
 function kerbLogic(v, L, gap, dt) {
   if (v.state === 'driving' && v.stopX != null) {
     if (L && L.state === 'parked' && gap < 6 && (L.x - v.x) * v.dir > 0 && L.x < v.stopX + 3) {
@@ -1302,6 +1344,7 @@ function engine(dt) {
   }
 
   // state + visuals
+  gateBTick(dt);
   let state = 'NORMAL';
   if (parkedZone.length && !kerbLost) state = 'NORMAL · drop-offs';
   if (busBlk && !kerbLost) state = 'WATCH · bus in lane (short stops)';
@@ -1316,7 +1359,25 @@ function engine(dt) {
   if (!inc && t < recoveredUntil) state = 'RECOVERED';
   if (!inc && risk.visibility !== 'clear') state = 'WATCH · visibility limited';
   if (STAGE && stageWarn && !stageStop && !inc) state = 'WATCH · early warning';
-  const col = { 'NORMAL': '#16a34a', 'NORMAL · drop-offs': '#16a34a', 'WATCH · kerb lane lost': '#ca8a04', 'WATCH · bus in lane (short stops)': '#a16207', 'WATCH · visibility limited': '#b45309', 'WATCH · early warning': '#b45309', 'WATCH · bus due': '#ca8a04', 'RECOVERED': '#16a34a', 'INCIDENT · awaiting warden': '#dc2626', 'INCIDENT · confirmed': '#dc2626', 'INCIDENT · bus breakdown': '#dc2626', 'INCIDENT · bus due': '#dc2626', 'CRITICAL': '#dc2626' };
+  const gWatch = gateBStats.occ >= 3 || gateBStats.queue >= 2 || gateBStats.max_dwell >= 90 || mouthHeld;
+  const gIncident = (gateBStats.occ >= 4 && gateBStats.queue >= 4) || gateBStats.max_dwell >= 180 || (gateBStats.zebra && gateBStats.zebra_s >= 20) || (mouthHeld && parkedZone.length > 0);
+  let gWant = gIncident ? 2 : gWatch ? 1 : 0;
+  if (redirectFail && gWant < 1) gWant = 1;
+  const lvlName = n => n === 2 ? 'INCIDENT' : n === 1 ? 'WATCH' : 'NORMAL';
+  if (gWant > congLevel) {
+    congDown = 0; congUp += dt * TS;
+    if (congUp >= (gWant === 2 ? 20 : 10)) {
+      const why = gateBStats.zebra ? `zebra blocked ${gateBStats.zebra_s | 0} s` : gWant === 2 ? 'Gate B full with queue' : 'Gate B filling';
+      log(`status ${lvlName(congLevel)} → ${lvlName(gWant)} (${why})`);
+      congLevel = gWant; congUp = 0;
+    }
+  } else if (gWant < congLevel) {
+    congUp = 0; congDown += dt * TS;
+    if (congDown >= (congLevel === 2 ? 60 : 30)) { const old = congLevel; congLevel--; log(`status ${lvlName(old)} → ${lvlName(congLevel)} (congestion eased)`); congDown = 0; }
+  } else { congUp = 0; congDown = 0; }
+  if (!inc && congLevel === 2) state = 'INCIDENT · Gate B congestion';
+  else if (!inc && congLevel === 1 && (state === 'NORMAL' || state === 'NORMAL · drop-offs')) state = 'WATCH · Gate B congestion';
+  const col = { 'NORMAL': '#16a34a', 'NORMAL · drop-offs': '#16a34a', 'WATCH · kerb lane lost': '#ca8a04', 'WATCH · bus in lane (short stops)': '#a16207', 'WATCH · visibility limited': '#b45309', 'WATCH · early warning': '#b45309', 'WATCH · bus due': '#ca8a04', 'RECOVERED': '#16a34a', 'INCIDENT · awaiting warden': '#dc2626', 'INCIDENT · confirmed': '#dc2626', 'INCIDENT · bus breakdown': '#dc2626', 'INCIDENT · bus due': '#dc2626', 'CRITICAL': '#dc2626', 'WATCH · Gate B congestion': '#ca8a04', 'INCIDENT · Gate B congestion': '#dc2626' };
   $('status').textContent = state; $('status').style.background = col[state];
 
   const blink = (Math.sin(t * 8) + 1) / 2;
@@ -1373,7 +1434,7 @@ const METRICS = {
   warning_lead_time_s: null, pax_person_seconds_in_lane: 0, unloading_prevented: false,
   alight_count: 0, alight_exposure_person_s: 0, board_count: 0, board_exposure_person_s: 0,
   hold_requests: 0, hold_too_late: 0,
-  gateB_queue_max: 0,
+  gateB_queue_max: 0, gateB_occ: 0, gateB_queue: 0, gateB_queue_m: 0, gateB_max_dwell_s: 0, zebra_blocked: 0, zebra_blocked_s: 0,
   evidence_before_deadline_5g: null, evidence_margin_5g: null,
   evidence_before_deadline_4g: null, evidence_margin_4g: null,
   cause_counts: { mouth_blocked: 0, no_gap: 0, unknown: 0 },
@@ -1393,7 +1454,7 @@ function resetMetrics() {
     ped_exposure_person_s: 0, ped_exposure_max: 0, _obstructing: false, _busBlk: false,
     warning_lead_time_s: null, pax_person_seconds_in_lane: 0, unloading_prevented: false,
     alight_count: 0, alight_exposure_person_s: 0, board_count: 0, board_exposure_person_s: 0, board_count: 0, board_exposure_person_s: 0,
-    hold_requests: 0, hold_too_late: 0, gateB_queue_max: 0,
+    hold_requests: 0, hold_too_late: 0, gateB_queue_max: 0, gateB_occ: 0, gateB_queue: 0, gateB_queue_m: 0, gateB_max_dwell_s: 0, zebra_blocked: 0, zebra_blocked_s: 0,
     evidence_before_deadline_5g: null, evidence_margin_5g: null,
     evidence_before_deadline_4g: null, evidence_margin_4g: null,
     cause_counts: { mouth_blocked: 0, no_gap: 0, unknown: 0 },
@@ -1594,7 +1655,7 @@ function hud(s) {
     const sb = eb.find(v => v.intent === 'bus');
     const simPax = peds.filter(p => p.kind === 'busroad' && onCarriage(p)).length;
     const simLong = eb.filter(v => v.state === 'parked' && !v.gateB && v.parkedT * TS >= LONG_S).length;
-    $('simBody').innerHTML = `bus phase: ${sb ? sb.phase : '—'}<br>pax on carriageway: ${simPax}<br>alight ${METRICS.alight_count} · board ${METRICS.board_count}<br>long waiters: ${simLong}<br><span class="muted">evaluation only — not read by the camera path</span>`;
+    $('simBody').innerHTML = `bus phase: ${sb ? sb.phase : '—'}<br>pax on carriageway: ${simPax}<br>alight ${METRICS.alight_count} · board ${METRICS.board_count}<br>Gate B: ${gateBStats.occ}/4 slots · queue ${gateBStats.queue} (${gateBStats.queue_m} m) · ${gateBStats.zebra ? 'ZEBRA BLOCKED ' + (gateBStats.zebra_s | 0) + ' s' : 'zebra clear'}<br>long waiters: ${simLong}<br><span class="muted">evaluation only — not read by the camera path</span>`;
   }
   $('clipT').textContent = `${uploadTime().toFixed(1)} s`;
   $('camN').textContent = Math.floor(UL[net] / PER_CAM);
@@ -1623,7 +1684,7 @@ function hud(s) {
     ${STAGE
       ? `<div><b>Doors:</b> ${stageEvidence(s.trk).n > 0 ? `bay held by ${stageEvidence(s.trk).n} tracked` : 'bay clear'} · doors not observable from CAM 1</div>`
       : (s.busState ? `<div><b>Doors:</b> ${s.busState.doorState} (${s.busState.position}) · <span class="muted">${s.busState.source}</span></div>` : '')}
-    <div><b>Recommended:</b> ${STAGE ? stageText(stageEvidence(s.trk)).rec : (s.decision && s.decision.cause === 'mouth_blocked' ? 'redirect pick-ups to Gate B (mouth occupied)' : 'warden check · no redirect (mouth not the blocker)')}</div>
+    <div><b>Recommended:</b> ${STAGE ? stageText(stageEvidence(s.trk)).rec : (s.decision && s.decision.cause === 'mouth_blocked' ? 'redirect pick-ups to Gate B (mouth occupied)' : 'warden check · no redirect (mouth not the blocker)')}${redirectFail ? ' · REDIRECT INEFFECTIVE' : ''}</div>
     <button id="bRep" class="b-gray" style="margin-top:8px" onclick="window.exportReport()">Export report</button>
     <div><b>Cause:</b> ${STAGE ? stageText(stageEvidence(s.trk)).cause : `${s.longW.length} ${s.source === 'track' ? 'tracked vehicle(s)' : 'car(s)'} waiting ≥ ${LONG_S | 0} s in the no-waiting zone (longest ${longest | 0} s)`}</div>
     ${STAGE ? '' : `<div><b>Safety impact:</b> ${s.busBlk ? 'bus stopped in the traffic lane · ' : ''}${s.onRoad} passenger(s) on the carriageway${s.longW.length >= 3 ? ' · kerb lane lost' : ''}</div>`}
@@ -1651,6 +1712,7 @@ $('bConf').onclick = () => confirmIncident(false);
 $('bFA').onclick = () => {
   if (!inc) return; METRICS.false_alerts++; METRICS.interventions.false_alarm++;
   if (!STAGE) { LONG_S = Math.min(300, LONG_S * 1.10); persistLongS(); }
+  congLevel = 0; congUp = 0; congDown = 0; redirectFail = false;
   log(`↩️ Warden marked it a false alarm.${STAGE ? ' Threshold frozen at 120 s.' : ` Long-wait limit raised to ${LONG_S | 0} s (stricter).`}`); closeIncident('false alarm');
 };
 function dispatchWarden(auto) {
@@ -1679,7 +1741,8 @@ $('bRed').onclick = () => {
     return;
   }
   const targets = eb.filter(v => v.intent === 'pickup' && !v.gateB && (v.state === 'parked' || v.state === 'approach'));
-  for (const v of targets) { v.gateB = true; v.zone0 = 21.5; v.stopX = rand(23, 28); v.state = 'go'; v.moveAlong = true; }
+  for (const v of targets) { v.gateB = true; v.zone0 = 21.5; gateBAssign(v); }
+  redirectAt = t; redirectFail = false;
   redirect = true; redirectMoved += targets.length;
   METRICS.interventions.redirect++; METRICS.interventions.redirect_moved += targets.length;
   $('bRed').textContent = 'Stop redirect';
